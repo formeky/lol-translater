@@ -1,0 +1,65 @@
+{
+  "mode": "cloud_ocr_llm",
+  "region": null,
+  "capture": {
+    "poll_ms": 250,
+    "band_height": 44,
+    "bright_threshold": 170,
+    "stable_frames": 2,
+    "min_text_pixels": 30,
+    "min_changed_pixels": 250,
+    "settle_ms": 90,
+    "fallback_ocr_ms": 0
+  },
+  "cloud_ocr": {
+    "provider": "baidu",
+    "api_key": "env:BAIDU_OCR_API_KEY",
+    "secret_key": "env:BAIDU_OCR_SECRET_KEY",
+    "region": "ap-guangzhou",
+    "language_type": "KOR",
+    "baidu_mode": "accurate_basic",
+    "endpoint": "",
+    "timeout_s": 15
+  },
+  "llm": {
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "env:DEEPSEEK_API_KEY",
+    "model": "deepseek-flash",
+    "temperature": 0.2,
+    "max_tokens": 800,
+    "timeout_s": 45,
+    "context_lines": 20,
+    "max_batch": 12,
+    "json_mode": true
+  },
+  "vlm": {
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "env:DEEPSEEK_API_KEY",
+    "model": "deepseek-flash",
+    "temperature": 0.1,
+    "max_tokens": 800,
+    "timeout_s": 60,
+    "context_lines": 8,
+    "json_mode": true
+  },
+  "overlay": {
+    "enabled": true,
+    "x": null,
+    "y": null,
+    "width": 520,
+    "height": 300,
+    "background_opacity": 0.55,
+    "text_opacity": 1.0,
+    "max_lines": 6,
+    "font_size": 16,
+    "click_through": true
+  },
+  "hotkeys": {
+    "toggle_overlay": "ctrl+alt+h",
+    "reset_session": "ctrl+alt+n",
+    "quit": "ctrl+alt+q"
+  },
+  "session": {
+    "idle_reset_minutes": 20
+  }
+}

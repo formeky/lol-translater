@@ -1,0 +1,327 @@
+'''Application wiring: capture thread, recognizer worker, Tk overlay, hotkeys.'''
+from __future__ import annotations
+
+import ctypes
+import logging
+import os
+import queue
+import threading
+import time
+import tkinter as tk
+
+from .capture import grab, screen_size
+from .config import missing_requirements, validate_config
+from .detector import BandChangeDetector
+from .hotkeys import HotkeyManager
+from .overlay import OverlayWindow
+from .pipeline import build_recognizer
+from .session import Session
+
+log = logging.getLogger('loltrans')
+
+MODE_LABELS = {
+    'cloud_ocr_llm': '云端OCR + LLM翻译',
+    'vlm_direct': '大模型识图',
+}
+
+
+def _put_latest(q: queue.Queue, item) -> None:
+    '''Put item into a size-1 queue, discarding the oldest pending item if needed.'''
+    try:
+        q.put_nowait(item)
+    except queue.Full:
+        try:
+            q.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            q.put_nowait(item)
+        except queue.Full:
+            pass
+
+
+class Application:
+    '''Owns the session, recognizer, detector, queues, threads, overlay and hotkeys.'''
+    def __init__(self, cfg: dict, config_path: str | None = None):
+        '''Validate the config and construct the detector, recognizer, session, queues and state.'''
+        validate_config(cfg)
+        problems = missing_requirements(cfg)
+        if problems:
+            raise ValueError('配置不完整：\n  - ' + '\n  - '.join(problems))
+        self.cfg = cfg
+        self.region = tuple(int(v) for v in cfg['region'])
+        self.mode = cfg['mode']
+        cap = cfg.get('capture') or {}
+        self.poll_s = max(0.02, float(cap.get('poll_ms', 250)) / 1000.0)
+        self.settle_s = max(0.0, float(cap.get('settle_ms', 90)) / 1000.0)
+        llm_ctx = int((cfg.get('llm') or {}).get('context_lines', 20))
+        vlm_ctx = int((cfg.get('vlm') or {}).get('context_lines', 8))
+        self.session = Session(context_lines=max(llm_ctx, vlm_ctx))
+        self.recognizer = build_recognizer(cfg)
+        self.detector = BandChangeDetector(
+            band_height=int(cap.get('band_height', 44)),
+            bright_threshold=int(cap.get('bright_threshold', 170)),
+            stable_frames=int(cap.get('stable_frames', 2)),
+            min_text_pixels=int(cap.get('min_text_pixels', 30)),
+            min_changed_pixels=int(cap.get('min_changed_pixels', 12)),
+            fallback_ms=int(cap.get('fallback_ocr_ms', 0)),
+        )
+        ov = cfg.get('overlay') or {}
+        self.max_lines = max(1, int(ov.get('max_lines', 6)))
+        self.idle_minutes = float((cfg.get('session') or {}).get('idle_reset_minutes', 20))
+        self.inbox: queue.Queue = queue.Queue(maxsize=1)
+        self.ui_queue: queue.Queue = queue.Queue()
+        self.action_queue: queue.Queue = queue.Queue()
+        self.stop_event = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self.hotkeys: HotkeyManager | None = None
+        self.root: tk.Tk | None = None
+        self.overlay: OverlayWindow | None = None
+        self._last_retry = 0.0
+        self._pending_backoff_until = 0.0
+        self.config_path = config_path
+        self._prev_foreground = 0
+        self._config_mtime = None
+        if config_path:
+            try:
+                self._config_mtime = os.stat(config_path).st_mtime_ns
+            except OSError:
+                pass
+
+    # -- threading helpers --------------------------------------------
+    def _default_overlay_pos(self, w: int, h: int) -> tuple[int, int]:
+        '''Return the default overlay position: right of the ROI, bottom-aligned, clamped to screen.'''
+        sw, sh = screen_size()
+        rx1, ry1, rx2, ry2 = self.region
+        x = rx2 + 16
+        if x + w > sw:
+            x = max(0, sw - w - 16)
+        y = max(0, ry2 - h)
+        if y + h > sh:
+            y = max(0, sh - h)
+        return x, y
+
+    def _push_ui(self, error: str | None = None) -> None:
+        '''Queue a snapshot of the session for the Tk thread to render.'''
+        try:
+            entries = self.session.snapshot(self.max_lines)
+            total = self.session.total()
+        except Exception:
+            log.exception('snapshot failed')
+            return
+        self.ui_queue.put({'entries': entries, 'error': error, 'total': total})
+
+    def _capture_loop(self) -> None:
+        '''Background loop: grab the ROI, run change detection, submit triggered frames.'''
+        log.info('capture loop started: region=%s, poll=%.0fms', self.region, self.poll_s * 1000)
+        while not self.stop_event.is_set():
+            t0 = time.monotonic()
+            try:
+                img = grab(self.region)
+            except Exception as exc:
+                log.error('截屏失败: %s', exc)
+                self.stop_event.wait(1.0)
+                continue
+            try:
+                trig = self.detector.update(img, now=t0)
+            except Exception:
+                log.exception('变化检测异常')
+                trig = None
+            if trig:
+                if self.settle_s > 0:
+                    self.stop_event.wait(self.settle_s)
+                try:
+                    img2 = grab(self.region)
+                except Exception:
+                    img2 = img
+                _put_latest(self.inbox, img2)
+                log.info('trigger=%s changed_px=%s', trig, self.detector.last_change_pixels)
+            elapsed = time.monotonic() - t0
+            self.stop_event.wait(max(0.01, self.poll_s - elapsed))
+        log.info('capture loop stopped')
+
+    def _worker_loop(self) -> None:
+        '''Background loop: OCR/translate submitted frames and retry pending entries.'''
+        log.info('worker loop started: mode=%s', self.mode)
+        while not self.stop_event.is_set():
+            img = None
+            try:
+                img = self.inbox.get(timeout=0.2)
+            except queue.Empty:
+                pass
+            if img is not None and not self.stop_event.is_set():
+                t0 = time.monotonic()
+                try:
+                    stats = self.recognizer.handle_image(img, self.session)
+                    self._push_ui()
+                    log.info('recognized in %.0fms: %s', (time.monotonic() - t0) * 1000, stats)
+                except Exception as exc:
+                    log.exception('识别/翻译失败: %s', exc)
+                    self._push_ui(error=str(exc))
+            now = time.monotonic()
+            if self.session.maybe_reset_idle(self.idle_minutes):
+                log.info('空闲超过 %.0f 分钟，已清空本局会话', self.idle_minutes)
+                self._push_ui()
+            if (now >= self._pending_backoff_until and now - self._last_retry >= 2.0
+                    and self.session.pending_entries() and self.mode == 'cloud_ocr_llm'):
+                self._last_retry = now
+                try:
+                    n = self.recognizer.retry_pending(self.session)
+                    if n:
+                        self._push_ui()
+                        log.info('pending retry translated=%d', n)
+                except Exception as exc:
+                    self._pending_backoff_until = now + 3.0
+                    log.warning('pending 重试失败: %s', exc)
+                    self._push_ui(error=str(exc))
+        log.info('worker loop stopped')
+
+    # -- Tk thread -----------------------------------------------------
+    def _drain_ui(self) -> None:
+        '''Tk timer: render the newest queued snapshot onto the overlay.'''
+        latest = None
+        try:
+            while True:
+                latest = self.ui_queue.get_nowait()
+        except queue.Empty:
+            pass
+        if latest is not None and self.overlay is not None:
+            self.overlay.render(latest['entries'], latest.get('error'))
+        if self.root is not None and not self.stop_event.is_set():
+            self.root.after(100, self._drain_ui)
+
+    def _watch_style(self) -> None:
+        '''Hot-reload overlay font size / opacities when config.json is saved.'''
+        if self.config_path:
+            try:
+                m = os.stat(self.config_path).st_mtime_ns
+                if self._config_mtime is None:
+                    self._config_mtime = m
+                elif m != self._config_mtime:
+                    from .config import load_config
+                    c2 = load_config(self.config_path)
+                    ov2 = c2.get('overlay') or {}
+                    style_changed = False
+                    if self.overlay is not None:
+                        style_changed = self.overlay.apply_style(ov2)
+                    new_max = max(1, int(ov2.get('max_lines', self.max_lines)))
+                    if new_max != self.max_lines:
+                        self.max_lines = new_max
+                        self._push_ui()
+                        log.info('max_lines 已重载: %s', new_max)
+                    if style_changed:
+                        log.info('样式已重载: font_size=%s background_opacity=%s text_opacity=%s',
+                                 self.overlay.font_size, self.overlay.bg_opacity, self.overlay.text_opacity)
+                    self._config_mtime = m
+            except Exception as exc:
+                log.warning('读取 config 失败，稍后重试: %s', exc)
+        if self.root is not None and not self.stop_event.is_set():
+            try:
+                self.root.after(1000, self._watch_style)
+            except Exception:
+                pass
+
+    def _handle_action(self, action: str) -> None:
+        '''Handle a hotkey action name: toggle overlay, reset session, or quit.'''
+        if action == 'toggle_overlay' and self.overlay is not None:
+            self.overlay.toggle()
+        elif action == 'reset_session':
+            self.session.reset()
+            self._push_ui()
+            log.info('已手动开始新会话')
+        elif action == 'quit':
+            log.info('收到退出热键')
+            self.stop_event.set()
+            if self.hotkeys:
+                self.hotkeys.stop()
+            if self.overlay is not None:
+                self.overlay.close()
+            if self.root is not None:
+                try:
+                    self.root.destroy()
+                except Exception:
+                    pass
+
+    def _drain_actions(self) -> None:
+        '''Tk timer: process all queued hotkey actions.'''
+        try:
+            while True:
+                self._handle_action(self.action_queue.get_nowait())
+        except queue.Empty:
+            pass
+        if self.root is not None and not self.stop_event.is_set():
+            try:
+                self.root.after(100, self._drain_actions)
+            except Exception:
+                pass
+
+    def _restore_foreground(self) -> None:
+        '''Creating Tk's hidden root can leave it as the foreground window; hand focus back.'''
+        try:
+            from ctypes import wintypes
+            u = ctypes.windll.user32
+            fg = u.GetForegroundWindow()
+            pid = wintypes.DWORD()
+            if fg:
+                u.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+            ours = (fg == 0) or (pid.value == os.getpid())
+            if ours and self._prev_foreground and u.IsWindow(self._prev_foreground):
+                u.SetForegroundWindow(self._prev_foreground)
+                log.info('已把焦点还给原窗口（Tk 启动会短暂抢焦点）')
+        except Exception:
+            pass
+
+    def run(self) -> None:
+        '''Create the Tk root, overlay and hotkeys, start threads, and enter the main loop.'''
+        ov = self.cfg.get('overlay') or {}
+        w = int(ov.get('width', 520))
+        h = int(ov.get('height', 300))
+        try:
+            self._prev_foreground = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        except Exception:
+            self._prev_foreground = 0
+        self.root = tk.Tk()
+        self.overlay = OverlayWindow(self.root, ov, MODE_LABELS.get(self.mode, self.mode),
+                                     self._default_overlay_pos(w, h))
+        if not ov.get('enabled', True):
+            self.overlay.toggle()
+        self.overlay.render([], None)
+        log.info('LoL Translator started. mode=%s hotkeys=%s', self.mode, self.cfg.get('hotkeys'))
+        log.info('区域: %s。Ctrl+Alt+H 显示/隐藏，Ctrl+Alt+N 新会话，Ctrl+Alt+Q 退出。', self.region)
+
+        for target, name in ((self._capture_loop, 'capture'), (self._worker_loop, 'worker')):
+            th = threading.Thread(target=target, name=name, daemon=True)
+            th.start()
+            self._threads.append(th)
+
+        hk = self.cfg.get('hotkeys') or {}
+        if hk:
+            self.hotkeys = HotkeyManager(hk, self.action_queue.put)
+            self.hotkeys.start()
+
+        self.root.after(100, self._drain_ui)
+        self.root.after(100, self._drain_actions)
+        self.root.after(1000, self._watch_style)
+        self.root.after(200, self._restore_foreground)
+        self.root.after(900, self._restore_foreground)
+        try:
+            self.root.mainloop()
+        finally:
+            self.stop()
+
+    def stop(self) -> None:
+        '''Signal threads to stop and close hotkeys, overlay and the Tk root safely.'''
+        self.stop_event.set()
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
+        for th in self._threads:
+            th.join(timeout=0.6)
+        if self.overlay is not None:
+            self.overlay.close()
+        if self.root is not None:
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+            self.root = None
+

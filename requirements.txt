@@ -1,0 +1,3 @@
+# Runtime dependencies (Pillow for drawing/capture, httpx for Baidu/DeepSeek HTTP calls)
+pillow>=10
+httpx>=0.27
