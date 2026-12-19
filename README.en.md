@@ -18,7 +18,8 @@ Requirements: Windows 10/11, Python 3.11+ (tested on 3.13), and the game in Bord
 ## Quick start
 
 ```powershell
-cd D:\dsWork\lol-translater
+git clone https://github.com/formeky/lol-translater.git
+cd lol-translater
 python -m pip install -r requirements.txt
 ```
 

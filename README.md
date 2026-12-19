@@ -18,7 +18,8 @@ LoL 韩服局内聊天翻译小工具（Windows）。只截聊天框那一小块
 ## 快速开始
 
 ```powershell
-cd D:\dsWork\lol-translater
+git clone https://github.com/formeky/lol-translater.git
+cd lol-translater
 python -m pip install -r requirements.txt
 ```
 
