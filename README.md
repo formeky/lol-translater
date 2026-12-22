@@ -36,16 +36,31 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # 百度 OCR 的 Secret Key（SK）
 3. 检查配置：`python run.py doctor`
 4. 启动：`python run.py`（等同 `python run.py run`）
 
+习惯图形界面的话，直接双击仓库根目录的 `start_gui.bat`（或运行 `python run.py gui`）打开控制面板，在面板里点「启动」/「停止」；见下面「可视化控制面板」。
+
 默认热键（`hotkeys` 可改）：
 
 | 热键 | 作用 |
 | --- | --- |
 | `Ctrl+Alt+H` | 显示 / 隐藏悬浮窗 |
 | `Ctrl+Alt+N` | 手动开始新会话（清空本局去重与上下文） |
-| `Ctrl+Alt+Q` | 退出 |
+| `Ctrl+Alt+Q` | 退出（控制面板里是停止翻译，面板保留） |
+
+### 可视化控制面板
+
+不想敲命令行：直接双击仓库根目录的 `start_gui.bat`（用 `pythonw` 启动，不弹黑框）；或运行 `python run.py gui`。
+
+面板显示状态（未启动 / 启动中 / 运行中 / 停止中）、当前模式、聊天区域、配置文件路径，还有「启动」「停止」「框选聊天区域」「打开 config.json」按钮和一个日志区（保留最近 500 行）。
+
+- 点「启动」：先校验配置，再自动把对局窗口切回前台并启动截屏/识别线程和悬浮窗（找不到对局窗口只警告，仍会启动）。悬浮窗和面板共用同一个 Tk root；每次「启动」都是新会话（去重和上下文清空）。
+- 点「停止」或按 `Ctrl+Alt+Q`：只停翻译服务和热键，控制面板保留，可以再次启动。
+- 关面板窗口时如果服务在运行，会先确认「停止并退出？」。
+- 「框选聊天区域」直接复用全屏选择器（Toplevel，同一 Tk 事件循环），选完写回 `config.json`，不用退出面板。
+- `Ctrl+Alt+H` / `Ctrl+Alt+N` 不变；命令行 `python run.py` 的启动/退出方式也不变。
 
 其他调试命令：
 
+- `python run.py gui`：打开可视化控制面板（同双击 `start_gui.bat`）。
 - `python run.py preview-overlay`：**只预览悬浮窗**（示例中韩对照数据，不截屏、不调 API、不需要 region/key）。每 2.5 秒换一帧演示“翻译中 → 译文”“ocr?”标注；`Ctrl+Alt+H` 显隐、`Ctrl+Alt+Q` 退出；加 `--seconds 10` 可 10 秒后自动关闭；`--font-size 24` 临时覆盖字号（不改 config），`--max-lines 2` 临时覆盖条数。预览期间改 `config.json` 的 `overlay.font_size` / `background_opacity` / `text_opacity` / `max_lines` 并保存，最多 2.5 秒自动重载；主程序里每秒看一次 config mtime，这些样式字段改后也会自动重载（其它字段仍需重启）。
 - `python run.py capture --out roi.png`：把当前 ROI 存成 PNG，用来确认框得准不准。
 - `python run.py once`：对当前屏幕按当前 mode 跑一次识别并打印结果（会真的调 API）。
@@ -125,9 +140,10 @@ capture thread                 worker thread                         Tk main thr
 
 ## 已测 / 没测
 
-- `python -X utf8 -m unittest discover -s tests`：67 个测试通过（含 MockTransport 的云端 OCR / LLM / VLM 端到端、悬浮窗预览示例数据结构、RGBA 背景/文字 alpha 独立性和预乘 BGRA 字节序、多行消息续行合并 / 系统消息不误拼、OCR 时间戳和中文噪声过滤、只有时间+名字的空行过滤与「空译文+note」的 skipped 状态、OCR 原始行和 LLM 原始返回的日志，以及聊天测试集的 schema / 筛选 / 随机间隔 / 发送循环 mock 测试）。
+- `python -X utf8 -m unittest discover -s tests`：69 个测试通过（含 MockTransport 的云端 OCR / LLM / VLM 端到端、悬浮窗预览示例数据结构、RGBA 背景/文字 alpha 独立性和预乘 BGRA 字节序、多行消息续行合并 / 系统消息不误拼、OCR 时间戳和中文噪声过滤、只有时间+名字的空行过滤与「空译文+note」的 skipped 状态、OCR 原始行和 LLM 原始返回的日志、聊天测试集的 schema / 筛选 / 随机间隔 / 发送循环 mock 测试，以及控制面板的日志队列 / 状态标签测试）。
 - 冒烟：真实截屏 → 触发 → 假识别器 → 分层悬浮窗渲染/显隐 → 退出热键，整条 Application 循环跑通；`preview-overlay` 的实际桌面截图也核对过。
 - 已用真实百度 OCR + `deepseek-flash` 在韩服练习模式实测（4K、开了聊天时间戳）：自动识别到韩文行、过滤掉中文测试行，悬浮窗显示「中路MISS」「去大龙，没闪现」，悬浮窗和框选 ROI 都正常。启动时 Tk 隐窗口会短暂抢焦点，`_restore_foreground` 会把焦点还给原窗口（验证过游戏保持前台）。
+- 控制面板冒烟：用临时假配置（monkeypatch 了切游戏调用）验证了 启动→停止→再启动→停止、`Ctrl+Alt+Q` 只停服务保留面板、运行中关窗确认后停止退出；每次都确认悬浮窗已销毁、capture/worker/hotkeys 线程退出、第二次启动能正常注册热键。也验证了 `pythonw` 无黑框启动、Toplevel 框选（模拟鼠标拖拽）和无对局窗口时的警告路径。**还没有在真实对局里实际点过面板的「启动」**。
 - 没在排位/大量真实对局里长时间跑；`bright_threshold`、`band_height` 是基于这次 4K/25 号字 HUD 的截图，换分辨率或 HUD 缩放要重选 region 再调。
 
 ## 测试集与随机回放
@@ -165,7 +181,9 @@ python tools/simulate_chat.py --team-only                  # 不发送 /all（�
 ## 目录
 
 ```
-run.py                     CLI 入口（run / pick / capture / once / say / doctor）
+run.py                     CLI 入口（run / gui / pick / capture / once / say / doctor）
+start_gui.bat              双击启动控制面板（pythonw，无 console）
+loltrans/gui.py             Tkinter/ttk 控制面板（启动/停止、框选、日志）
 testdata/lol_match_chat.json  聊天测试集（133 条，6 阶段 / 32 类）
 tools/simulate_chat.py     测试集随机间隔回放脚本（SendInput Unicode 写进聊天框）
 loltrans/inject.py         SendInput Unicode 键盘事件（say / 回放脚本共用）
@@ -192,4 +210,5 @@ tests/                     unittest（全部离线 mock）
 - 自动识别聊天框位置（现在用 `pick` 手动框）。
 - 服务端会话（Responses API `previous_response_id` 等）。
 - 非韩文行（纯英文/数字）不翻译也不入 Session。
+- 系统托盘图标（控制面板最小化即可；要托盘得引入 pystray 等依赖）。
 

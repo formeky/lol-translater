@@ -77,6 +77,12 @@ class HotkeyManager:
             except Exception:
                 pass
 
+    def join(self, timeout: float = 1.0) -> None:
+        '''Wait for the hotkey message-loop thread to exit (call after stop()).'''
+        th = self._thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=timeout)
+
     def _run(self) -> None:
         '''Register hotkeys, pump the thread's message queue, and dispatch WM_HOTKEY actions.'''
         if sys.platform != 'win32':

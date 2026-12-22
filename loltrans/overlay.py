@@ -134,10 +134,12 @@ class OverlayWindow:
     '''Per-pixel-alpha, click-through, topmost overlay window.
 
     API is compatible with the previous Tk overlay: render(entries, error),
-    toggle(), close(), .visible. `root` is only withdrawn (used as Tk timer loop).
+    toggle(), close(), .visible. In the CLI path `root` is withdrawn (used only as
+    the Tk timer loop); the GUI passes withdraw_root=False to keep its window visible.
     '''
 
-    def __init__(self, root, overlay_cfg: dict, mode_label: str, default_pos: tuple[int, int]):
+    def __init__(self, root, overlay_cfg: dict, mode_label: str, default_pos: tuple[int, int],
+                 *, withdraw_root: bool = True):
         '''Resolve geometry/style, register the window class, and create the layered window and DIB.'''
         _init_api()
         self.root = root
@@ -169,9 +171,9 @@ class OverlayWindow:
         self._class_name = f'LolTransOverlay_{os.getpid()}_{id(self) & 0xffffff:x}'
         self._wndproc_cb = None
 
-        if root is not None:
+        if root is not None and withdraw_root:
             try:
-                root.withdraw()  # Tk is only our timer/message loop now
+                root.withdraw()  # CLI mode: Tk is only our timer/message loop now
             except Exception:
                 pass
 

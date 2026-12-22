@@ -8,6 +8,7 @@ import queue
 import threading
 import time
 import tkinter as tk
+from typing import Callable
 
 from .capture import grab, screen_size
 from .config import missing_requirements, validate_config
@@ -42,7 +43,8 @@ def _put_latest(q: queue.Queue, item) -> None:
 
 class Application:
     '''Owns the session, recognizer, detector, queues, threads, overlay and hotkeys.'''
-    def __init__(self, cfg: dict, config_path: str | None = None):
+    def __init__(self, cfg: dict, config_path: str | None = None,
+                 on_quit: Callable[[], None] | None = None):
         '''Validate the config and construct the detector, recognizer, session, queues and state.'''
         validate_config(cfg)
         problems = missing_requirements(cfg)
@@ -63,12 +65,17 @@ class Application:
             bright_threshold=int(cap.get('bright_threshold', 170)),
             stable_frames=int(cap.get('stable_frames', 2)),
             min_text_pixels=int(cap.get('min_text_pixels', 30)),
-            min_changed_pixels=int(cap.get('min_changed_pixels', 12)),
+            min_changed_pixels=int(cap.get('min_changed_pixels', 250)),
             fallback_ms=int(cap.get('fallback_ocr_ms', 0)),
         )
         ov = cfg.get('overlay') or {}
         self.max_lines = max(1, int(ov.get('max_lines', 6)))
         self.idle_minutes = float((cfg.get('session') or {}).get('idle_reset_minutes', 20))
+        self.on_quit = on_quit
+        self._owns_root = False
+        self._started = False
+        self._finished = False
+        self._finish_lock = threading.Lock()
         self.inbox: queue.Queue = queue.Queue(maxsize=1)
         self.ui_queue: queue.Queue = queue.Queue()
         self.action_queue: queue.Queue = queue.Queue()
@@ -179,6 +186,8 @@ class Application:
     # -- Tk thread -----------------------------------------------------
     def _drain_ui(self) -> None:
         '''Tk timer: render the newest queued snapshot onto the overlay.'''
+        if self.stop_event.is_set():
+            return
         latest = None
         try:
             while True:
@@ -192,6 +201,8 @@ class Application:
 
     def _watch_style(self) -> None:
         '''Hot-reload overlay font size / opacities when config.json is saved.'''
+        if self.stop_event.is_set():
+            return
         if self.config_path:
             try:
                 m = os.stat(self.config_path).st_mtime_ns
@@ -231,22 +242,20 @@ class Application:
             log.info('已手动开始新会话')
         elif action == 'quit':
             log.info('收到退出热键')
-            self.stop_event.set()
-            if self.hotkeys:
-                self.hotkeys.stop()
-            if self.overlay is not None:
-                self.overlay.close()
-            if self.root is not None:
-                try:
-                    self.root.destroy()
-                except Exception:
-                    pass
+            if self.on_quit is not None:
+                self.on_quit()
+            else:
+                self.stop()
 
     def _drain_actions(self) -> None:
         '''Tk timer: process all queued hotkey actions.'''
+        if self.stop_event.is_set():
+            return
         try:
             while True:
                 self._handle_action(self.action_queue.get_nowait())
+                if self.stop_event.is_set():
+                    return
         except queue.Empty:
             pass
         if self.root is not None and not self.stop_event.is_set():
@@ -257,6 +266,8 @@ class Application:
 
     def _restore_foreground(self) -> None:
         '''Creating Tk's hidden root can leave it as the foreground window; hand focus back.'''
+        if self.stop_event.is_set():
+            return
         try:
             from ctypes import wintypes
             u = ctypes.windll.user32
@@ -271,57 +282,115 @@ class Application:
         except Exception:
             pass
 
+    def start(self, root=None, *, owns_root: bool = False, withdraw_root: bool = False) -> None:
+        '''Attach the overlay and hotkeys to root (or a new hidden root) and start the worker threads.'''
+        if self._started or self._finished:
+            raise RuntimeError('Application is already started or already stopped; create a new instance')
+        if root is None:
+            root = tk.Tk()
+            owns_root = True
+            withdraw_root = True
+        self.root = root
+        self._owns_root = bool(owns_root)
+        self._started = True
+        try:
+            ov = self.cfg.get('overlay') or {}
+            w = int(ov.get('width', 520))
+            h = int(ov.get('height', 300))
+            self.overlay = OverlayWindow(self.root, ov, MODE_LABELS.get(self.mode, self.mode),
+                                         self._default_overlay_pos(w, h),
+                                         withdraw_root=withdraw_root)
+            if not ov.get('enabled', True):
+                self.overlay.toggle()
+            self.overlay.render([], None)
+            log.info('LoL Translator started. mode=%s hotkeys=%s', self.mode, self.cfg.get('hotkeys'))
+            log.info('区域: %s。Ctrl+Alt+H 显示/隐藏，Ctrl+Alt+N 新会话，Ctrl+Alt+Q 停止/退出。', self.region)
+
+            for target, name in ((self._capture_loop, 'capture'), (self._worker_loop, 'worker')):
+                th = threading.Thread(target=target, name=name, daemon=True)
+                th.start()
+                self._threads.append(th)
+
+            hk = self.cfg.get('hotkeys') or {}
+            if hk:
+                self.hotkeys = HotkeyManager(hk, self.action_queue.put)
+                self.hotkeys.start()
+
+            self.root.after(100, self._drain_ui)
+            self.root.after(100, self._drain_actions)
+            self.root.after(1000, self._watch_style)
+            if self._owns_root:
+                self.root.after(200, self._restore_foreground)
+                self.root.after(900, self._restore_foreground)
+        except Exception:
+            self.stop()
+            raise
+
     def run(self) -> None:
-        '''Create the Tk root, overlay and hotkeys, start threads, and enter the main loop.'''
-        ov = self.cfg.get('overlay') or {}
-        w = int(ov.get('width', 520))
-        h = int(ov.get('height', 300))
+        '''CLI path: create a hidden Tk root, run the main loop, and stop on exit.'''
         try:
             self._prev_foreground = int(ctypes.windll.user32.GetForegroundWindow() or 0)
         except Exception:
             self._prev_foreground = 0
-        self.root = tk.Tk()
-        self.overlay = OverlayWindow(self.root, ov, MODE_LABELS.get(self.mode, self.mode),
-                                     self._default_overlay_pos(w, h))
-        if not ov.get('enabled', True):
-            self.overlay.toggle()
-        self.overlay.render([], None)
-        log.info('LoL Translator started. mode=%s hotkeys=%s', self.mode, self.cfg.get('hotkeys'))
-        log.info('区域: %s。Ctrl+Alt+H 显示/隐藏，Ctrl+Alt+N 新会话，Ctrl+Alt+Q 退出。', self.region)
-
-        for target, name in ((self._capture_loop, 'capture'), (self._worker_loop, 'worker')):
-            th = threading.Thread(target=target, name=name, daemon=True)
-            th.start()
-            self._threads.append(th)
-
-        hk = self.cfg.get('hotkeys') or {}
-        if hk:
-            self.hotkeys = HotkeyManager(hk, self.action_queue.put)
-            self.hotkeys.start()
-
-        self.root.after(100, self._drain_ui)
-        self.root.after(100, self._drain_actions)
-        self.root.after(1000, self._watch_style)
-        self.root.after(200, self._restore_foreground)
-        self.root.after(900, self._restore_foreground)
+        root = tk.Tk()
         try:
-            self.root.mainloop()
+            self.start(root=root, owns_root=True, withdraw_root=True)
+            root.mainloop()
         finally:
             self.stop()
 
-    def stop(self) -> None:
-        '''Signal threads to stop and close hotkeys, overlay and the Tk root safely.'''
+    def request_stop(self) -> None:
+        '''Non-blocking stop request: wake worker loops and hotkeys (safe to call from Tk).'''
         self.stop_event.set()
         if self.hotkeys is not None:
-            self.hotkeys.stop()
-        for th in self._threads:
-            th.join(timeout=0.6)
-        if self.overlay is not None:
-            self.overlay.close()
-        if self.root is not None:
             try:
-                self.root.destroy()
+                self.hotkeys.stop()
+            except Exception:
+                log.exception('hotkey stop failed')
+
+    def join_workers(self, timeout: float = 0.6) -> None:
+        '''Join hotkey/worker threads after request_stop(); safe from a background thread.'''
+        if self.hotkeys is not None:
+            try:
+                self.hotkeys.join(timeout=1.0)
+            except Exception:
+                log.exception('hotkey join failed')
+        for th in self._threads:
+            th.join(timeout=timeout)
+
+    def close_resources(self) -> None:
+        '''Close the overlay and (if owned) the Tk root. Must run on the Tk/creating thread.
+
+        Windows DestroyWindow fails when called from another thread, so the GUI lets a
+        worker join threads and then calls this back on the Tk thread.
+        '''
+        with self._finish_lock:
+            if self._finished:
+                return
+            self._finished = True
+        self.stop_event.set()
+        if self.overlay is not None:
+            try:
+                self.overlay.close()
+            except Exception:
+                log.exception('overlay close failed')
+            self.overlay = None
+        root = self.root
+        self.root = None
+        self._started = False
+        if self._owns_root and root is not None:
+            try:
+                root.destroy()
             except Exception:
                 pass
-            self.root = None
+
+    def finish_stop(self) -> None:
+        '''Blocking shutdown for the CLI path: request stop, join threads, close resources (Tk thread).'''
+        self.request_stop()
+        self.join_workers()
+        self.close_resources()
+
+    def stop(self) -> None:
+        '''Request stop and finish shutdown (blocking but idempotent).'''
+        self.finish_stop()
 

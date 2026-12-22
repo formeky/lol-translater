@@ -10,13 +10,18 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 from pathlib import Path
 
 
 def _setup_stdio() -> None:
     '''Force UTF-8 on stdout/stderr so Korean text renders on Windows consoles.'''
-    for stream in (sys.stdout, sys.stderr):
+    for name in ('stdout', 'stderr'):
+        stream = getattr(sys, name)
+        if stream is None:  # pythonw (no console) provides None streams
+            stream = open(os.devnull, 'w', encoding='utf-8')
+            setattr(sys, name, stream)
         try:
             stream.reconfigure(encoding='utf-8', errors='replace')
         except Exception:
@@ -128,6 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--verbose', action='store_true')
     sub = parser.add_subparsers(dest='command')
     sub.add_parser('run', help='启动悬浮窗（默认）')
+    sub.add_parser('gui', help='打开可视化控制面板（启动/停止服务）')
     sub.add_parser('pick', help='截屏后拖拽框选聊天区域并写入 config')
     pc = sub.add_parser('capture', help='保存当前 ROI 截图')
     pc.add_argument('--out', default='roi_capture.png')
@@ -151,6 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     set_dpi_awareness()
     cmd = args.command or 'run'
 
+    if cmd == 'gui':
+        from loltrans.gui import run_gui
+        return run_gui(args.config)
     if cmd == 'pick':
         return _cmd_pick(args.config)
     if cmd == 'doctor':

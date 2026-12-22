@@ -53,8 +53,13 @@ def activate_league_window(wait_s: float = 1.0) -> int:
     return h
 
 
-def pick_region(auto_activate: bool = True) -> tuple[int, int, int, int] | None:
-    '''Activate the game, freeze a screenshot of it, drag a rectangle. Esc cancels.'''
+def pick_region(auto_activate: bool = True, *, parent=None, restore_game: bool = True) -> tuple[int, int, int, int] | None:
+    '''Activate the game, freeze a screenshot of it, drag a rectangle. Esc cancels.
+
+    CLI mode uses its own Tk root and mainloop. The GUI passes parent=its root
+    so the picker runs as a Toplevel on the existing event loop; in that mode
+    restore_game=False lets the caller bring the control window back afterwards.
+    '''
     import ctypes
     import tkinter as tk
     from PIL import ImageGrab, ImageTk
@@ -66,7 +71,8 @@ def pick_region(auto_activate: bool = True) -> tuple[int, int, int, int] | None:
     sw, sh = shot.size
     result: list[tuple[int, int, int, int]] = []
 
-    root = tk.Tk()
+    own_root = parent is None
+    root = tk.Tk() if own_root else tk.Toplevel(parent)
     root.overrideredirect(True)
     root.geometry(f'{sw}x{sh}+0+0')
     root.attributes('-topmost', True)
@@ -121,8 +127,11 @@ def pick_region(auto_activate: bool = True) -> tuple[int, int, int, int] | None:
     canvas.bind('<ButtonRelease-1>', on_release)
     root.bind('<Escape>', lambda e: root.destroy())
     canvas.focus_set()
-    root.mainloop()
-    if game_hwnd:
+    if own_root:
+        root.mainloop()
+    else:
+        root.wait_window()  # nested event loop on the GUI's Tk root
+    if restore_game and game_hwnd:
         try:
             ctypes.windll.user32.SetForegroundWindow(game_hwnd)
         except Exception:

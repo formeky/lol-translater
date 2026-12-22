@@ -36,16 +36,31 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # Baidu OCR Secret Key (SK)
 3. Check the config: `python run.py doctor`
 4. Run it: `python run.py` (same as `python run.py run`)
 
+If you prefer a GUI, double-click `start_gui.bat` in the repository root (or run `python run.py gui`) and use the 启动 / 停止 buttons there; see “GUI control panel” below.
+
 Default hotkeys (change them in `hotkeys`):
 
 | Hotkey | Action |
 | --- | --- |
 | `Ctrl+Alt+H` | Show / hide the overlay |
 | `Ctrl+Alt+N` | Start a new session manually (clears this match's dedupe and context) |
-| `Ctrl+Alt+Q` | Quit |
+| `Ctrl+Alt+Q` | Quit (in the control panel: stop translation and keep the panel) |
+
+### GUI control panel
+
+No CLI needed: double-click `start_gui.bat` in the repository root (starts with `pythonw`, no console window), or run `python run.py gui`.
+
+The panel shows the state (not started / starting / running / stopping), current mode, chat region and config path, with buttons **启动** (Start), **停止** (Stop), **框选聊天区域** (Pick region) and **打开 config.json** (Open config), plus a log pane (last 500 lines).
+
+- **启动**: validates the config, brings the game window back to the foreground, then starts the capture/worker threads and the overlay (if no game window is found it only warns and still starts). The overlay and the panel share one Tk root; every Start is a fresh session (dedupe + context cleared).
+- **停止** or `Ctrl+Alt+Q` stops the translation service and hotkeys but keeps the panel open so you can start again.
+- Closing the panel while the service runs first asks “停止并退出？” and then stops and exits.
+- **框选聊天区域** reuses the fullscreen picker as a Toplevel on the same Tk event loop and writes the selection back to `config.json` without leaving the panel.
+- `Ctrl+Alt+H` and `Ctrl+Alt+N` are unchanged; the CLI (`python run.py`) start/quit behavior is unchanged too.
 
 Other debug commands:
 
+- `python run.py gui`: open the GUI control panel (same as double-clicking `start_gui.bat`).
 - `python run.py preview-overlay`: **preview the overlay only** (canned Chinese/Korean sample data; no screenshot, no API calls, no region/key required). It switches frames every 2.5 s to demonstrate “translating → translation” and the “ocr?” annotation; `Ctrl+Alt+H` toggles visibility, `Ctrl+Alt+Q` quits. `--seconds 10` closes after 10 s; `--font-size 24` temporarily overrides the font size (without changing config); `--max-lines 2` overrides the entry count. While previewing, editing and saving `overlay.font_size` / `background_opacity` / `text_opacity` / `max_lines` in `config.json` hot-reloads within 2.5 s. The main app checks config mtime once per second and hot-reloads these style fields too (other fields still need a restart).
 - `python run.py capture --out roi.png`: save the current ROI as a PNG to verify the region is correct.
 - `python run.py once`: run one recognition pass on the current screen with the current mode and print the result (this does call APIs).
@@ -125,9 +140,10 @@ capture thread                 worker thread                         Tk main thr
 
 ## Tested / not tested
 
-- `python -X utf8 -m unittest discover -s tests`: 67 tests pass (including MockTransport end-to-end cloud OCR / LLM / VLM, overlay preview sample data, RGBA background/text alpha independence and premultiplied BGRA byte order, wrapped-message merging / no false merging of system messages, OCR timestamps and Chinese-noise filtering, header-only line filtering and the empty-translation-with-note `skipped` state, logging of raw OCR lines and LLM responses, and the chat dataset schema / filters / random gaps / send-loop mock tests).
+- `python -X utf8 -m unittest discover -s tests`: 69 tests pass (including MockTransport end-to-end cloud OCR / LLM / VLM, overlay preview sample data, RGBA background/text alpha independence and premultiplied BGRA byte order, wrapped-message merging / no false merging of system messages, OCR timestamps and Chinese-noise filtering, header-only line filtering and the empty-translation-with-note `skipped` state, logging of raw OCR lines and LLM responses, chat dataset schema / filters / random gaps / send-loop mock tests, and the control panel's log-queue / state-label tests).
 - Smoke test: real screen capture → trigger → fake recognizer → layered overlay render/show/hide → quit hotkey ran through the whole Application loop; the actual desktop screenshot of `preview-overlay` was also checked.
 - Real Baidu OCR + `deepseek-flash` were tested in a Korean-server practice game (4K, with chat timestamps enabled): Korean lines were recognized, Chinese test lines were filtered, and the overlay showed “中路MISS” and “去大龙，没闪现”; both the overlay and picked ROI worked. Starting the app makes Tk's hidden root briefly steal focus; `_restore_foreground` gives focus back to the previous window (verified the game stayed in front).
+- Control panel smoke test (temporary dummy config, game-switch call monkeypatched): Start → Stop → Start → Stop, `Ctrl+Alt+Q` stopping the service while keeping the panel, and closing after confirming while running. Each stop confirmed the overlay window was destroyed, capture/worker/hotkeys threads exited, and a second start could register hotkeys again. Also checked `pythonw` launch without a console, the Toplevel picker with a simulated drag, and the no-game warning path. **Not yet clicked Start in a real match.**
 - Not run for long stretches in ranked or many real matches; `bright_threshold` and `band_height` are based on this 4K / 25 px HUD screenshot. Re-pick the region and tune them if resolution or HUD scale changes.
 
 ## Test set and random replay
@@ -165,7 +181,9 @@ The full 133 messages need about 10 minutes of random waits (plus about 1.5 s of
 ## Layout
 
 ```
-run.py                     CLI entry point (run / pick / capture / once / say / doctor)
+run.py                     CLI entry point (run / gui / pick / capture / once / say / doctor)
+start_gui.bat              double-click launcher for the control panel (pythonw, no console)
+loltrans/gui.py            Tkinter/ttk control panel (start/stop, pick, logs)
 testdata/lol_match_chat.json  chat test set (133 messages, 6 phases / 32 categories)
 tools/simulate_chat.py     random-interval replay script (SendInput Unicode into the chat box)
 loltrans/inject.py         SendInput Unicode keyboard events (shared by say / simulator)
@@ -192,3 +210,4 @@ tests/                     unittest (all offline mocks)
 - Automatic chat-box location detection (`pick` is manual for now).
 - Server-side sessions (Responses API `previous_response_id`, etc.).
 - Non-Korean lines (pure English/numbers) are neither translated nor added to the Session.
+- A system tray icon (the control panel can be minimized; a tray would need a dependency such as pystray).
