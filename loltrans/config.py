@@ -62,12 +62,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         'font_size': 16,
         'click_through': True,
     },
-    'hotkeys': {
-        'toggle_overlay': 'ctrl+alt+h',
-        'reset_session': 'ctrl+alt+n',
-        'move_overlay': 'ctrl+alt+g',
-        'quit': 'ctrl+alt+q',
-    },
     'session': {'idle_reset_minutes': 20},
 }
 

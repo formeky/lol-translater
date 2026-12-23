@@ -38,34 +38,25 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # 百度 OCR 的 Secret Key（SK）
 
 习惯图形界面的话，直接双击仓库根目录的 `start_gui.bat`（或运行 `python run.py gui`）打开控制面板，在面板里点「启动」/「停止」；见下面「可视化控制面板」。
 
-默认热键（`hotkeys` 可改）：
-
-| 热键 | 作用 |
-| --- | --- |
-| `Ctrl+Alt+H` | 显示 / 隐藏悬浮窗 |
-| `Ctrl+Alt+N` | 手动开始新会话（清空本局去重与上下文） |
-| `Ctrl+Alt+G` | 进入悬浮窗拖拽移动模式（再按一次取消） |
-| `Ctrl+Alt+Q` | 退出（控制面板里是停止翻译，面板保留） |
-
-> 热键用 `GetAsyncKeyState` 轮询（25ms）检测，没有键盘 hook；LoL 占前台时 `RegisterHotKey` 收不到，所以换成轮询，游戏里也能用。
+**不使用全局热键**（避免和游戏键位冲突）：显隐悬浮窗、开始新会话、解锁移动、停止都在控制面板里用按钮操作；没有键盘 hook，也没有按键轮询。
 
 ### 可视化控制面板
 
 不想敲命令行：直接双击仓库根目录的 `start_gui.bat`（用 `pythonw` 启动，不弹黑框）；或运行 `python run.py gui`。
 
-面板显示状态（未启动 / 启动中 / 运行中 / 停止中）、当前模式、聊天区域、配置文件路径，还有「启动」「停止」「移动悬浮窗」「复位悬浮窗」「框选聊天区域」「打开 config.json」按钮和一个日志区（保留最近 500 行）。
+面板显示状态（未启动 / 启动中 / 运行中 / 停止中）、当前模式、聊天区域、配置文件路径，还有「启动」「停止」「解锁移动」「复位悬浮窗」「显示/隐藏悬浮窗」「新会话」「框选聊天区域」「打开 config.json」按钮和一个日志区（保留最近 500 行）。
 
 - 点「启动」：先校验配置，再自动把对局窗口切回前台并启动截屏/识别线程和悬浮窗（找不到对局窗口只警告，仍会启动）。悬浮窗和面板共用同一个 Tk root；每次「启动」都是新会话（去重和上下文清空）。
-- 点「停止」或按 `Ctrl+Alt+Q`：只停翻译服务和热键，控制面板保留，可以再次启动。
+- 点「停止」：只停翻译服务，控制面板保留，可以再次启动。
 - 关面板窗口时如果服务在运行，会先确认「停止并退出？」。
 - 「框选聊天区域」直接复用全屏选择器（Toplevel，同一 Tk 事件循环），选完写回 `config.json`，不用退出面板。
-- **移动悬浮窗**：运行中按 `Ctrl+Alt+G` 或点「移动悬浮窗」进入拖拽模式（临时取消点击穿透，标题变成拖动提示并加高亮边框）；拖到位置松开就把 `overlay.x/y` 写回 `config.json`，立刻恢复点击穿透；拖之前按 `Esc` / 右键 / 再按一次 `Ctrl+Alt+G` 会回到原位。「复位悬浮窗」把 x/y 设成 null（回到聊天框右侧），运行中会立即移动。改 `config.json` 的 `overlay.x/y` 也会热重载。
-- 其他热键和命令行 `python run.py` 的启动/退出方式不变。
+- **解锁移动**：运行中在面板点「解锁移动」后，悬浮窗临时解除点击穿透并显示拖动提示和高亮边框；拖到位置松开鼠标就把 `overlay.x/y` 写回 `config.json` 并重新锁定（恢复点击穿透）。还没拖之前右键或再点一次「解锁移动」会取消并回到原位；移动模式不监听键盘（没有 Esc / 全局热键）。「复位悬浮窗」把 x/y 设成 null（回到聊天框右侧），运行中会立即移动。改 `config.json` 的 `overlay.x/y` 也会热重载。
+- 「显示/隐藏悬浮窗」「新会话」把原来的两个热键功能搬到了面板上；命令行 `python run.py` 的启动/退出方式不变。
 
 其他调试命令：
 
 - `python run.py gui`：打开可视化控制面板（同双击 `start_gui.bat`）。
-- `python run.py preview-overlay`：**只预览悬浮窗**（示例中韩对照数据，不截屏、不调 API、不需要 region/key）。每 2.5 秒换一帧演示“翻译中 → 译文”“ocr?”标注；`Ctrl+Alt+H` 显隐、`Ctrl+Alt+Q` 退出；加 `--seconds 10` 可 10 秒后自动关闭；`--font-size 24` 临时覆盖字号（不改 config），`--max-lines 2` 临时覆盖条数。预览期间改 `config.json` 的 `overlay.font_size` / `background_opacity` / `text_opacity` / `max_lines` 并保存，最多 2.5 秒自动重载；主程序里每秒看一次 config mtime，这些样式字段改后也会自动重载（其它字段仍需重启）。
+- `python run.py preview-overlay`：**只预览悬浮窗**（示例中韩对照数据，不截屏、不调 API、不需要 region/key）。每 2.5 秒换一帧演示“翻译中 → 译文”“ocr?”标注；会多出一个小预览窗，点「关闭预览」或按 Esc 关闭；加 `--seconds 10` 可 10 秒后自动关闭；`--font-size 24` 临时覆盖字号（不改 config），`--max-lines 2` 临时覆盖条数。预览期间改 `config.json` 的 `overlay.font_size` / `background_opacity` / `text_opacity` / `max_lines` 并保存，最多 2.5 秒自动重载；主程序里每秒看一次 config mtime，这些样式字段改后也会自动重载（其它字段仍需重启）。
 - `python run.py capture --out roi.png`：把当前 ROI 存成 PNG，用来确认框得准不准。
 - `python run.py once`：对当前屏幕按当前 mode 跑一次识别并打印结果（会真的调 API）。
 - `python run.py say "미드 미아"`：测试用——用 SendInput Unicode **模拟键盘**把文字输入对局聊天并回车发送（支持 `\n` 用 Shift+Enter 换行）。LoL 聊天框忽略 Windows 剪贴板，`Ctrl+V` 贴不进外部韩文；这个命令不经过剪贴板，也不用装韩语输入法。聊天输入框已经手动打开（有光标）时加 `--no-enter`；输入框关着就直接 `say`（会先按 Enter 打开）。
@@ -96,8 +87,7 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # 百度 OCR 的 Secret Key（SK）
 | `cloud_ocr.timeout_s` | OCR 超时秒数 |
 | `llm.*` | 文本大模型（OpenAI 兼容 `/chat/completions`）：base_url、api_key、model、temperature、max_tokens、timeout_s、context_lines、max_batch、json_mode |
 | `vlm.*` | 识图用的视觉大模型，字段同上（无 max_batch），`context_lines` 控制喂多少旧译文 |
-| `overlay.*` | x/y（null 会放聊天框右侧）、width、height、**background_opacity**（背景透明度 0–1，默认 0.55）、**text_opacity**（文字透明度 0–1，默认 1.0）、**max_lines**（最多把最近多少条“消息条目”交给悬浮窗，默认 6；每条含译文+原文。实际显示条数还会被 height/font_size 限制，放不下就只显示最新几条）、font_size、click_through。旧 `opacity` 仅作 background 的 fallback。x/y 可用 `Ctrl+Alt+G` 拖拽修改并热重载 |
-| `hotkeys.*` | 四个热键（toggle_overlay / reset_session / move_overlay / quit），语法如 `ctrl+alt+q` |
+| `overlay.*` | x/y（null 会放聊天框右侧）、width、height、**background_opacity**（背景透明度 0–1，默认 0.55）、**text_opacity**（文字透明度 0–1，默认 1.0）、**max_lines**（最多把最近多少条“消息条目”交给悬浮窗，默认 6；每条含译文+原文。实际显示条数还会被 height/font_size 限制，放不下就只显示最新几条）、font_size、click_through。旧 `opacity` 仅作 background 的 fallback。x/y 可在面板点「解锁移动」拖拽修改并热重载 |
 | `session.idle_reset_minutes` | 这么久没有新行就自动清空会话，默认 20 分钟 |
 
 `env:VAR` 写法会被解析成环境变量；空值/没设置就会报缺少 key。也可以把 key 直接写进 `config.json`（但别提交）。
@@ -118,14 +108,14 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # 百度 OCR 的 Secret Key（SK）
 capture thread                 worker thread                         Tk main thread
   grab(region) every 250ms       inbox.get()                            drain ui_queue
   BandChangeDetector.update  ->  OCR / VLM -> Session -> LLM      ->  draw overlay
-  stable new mask -> inbox       push snapshot to ui_queue             hotkeys via action_queue
+  stable new mask -> inbox       push snapshot to ui_queue             UI buttons via action_queue
 ```
 
 1. **只抓 ROI**：`capture.grab(region)` 用 Pillow ImageGrab 抓 `[x1,y1,x2,y2]`，不碰游戏进程。
 2. **变化检测**（`detector.py`）：只看 ROI 底部 `band_height` 像素；取 `max(R,G,B) >= bright_threshold` 的二值掩码，hash 后要求连续 `stable_frames` 帧不变才触发。空白（淡出）不触发。背景闪一下的 noise 只会成为 1 帧候选，不会触发。触发后等 `settle_ms` 再截一张给 worker。
 3. **模式一 cloud_ocr_llm**（`pipeline.CloudOcrLlmRecognizer`）：云端 OCR 返回行 → `Session.ingest_ocr_lines` 只保留含韩文的行 → 去重 → 未翻译过的行组成 batch，把最近 `llm.context_lines` 条已译行作为上下文 → 文本大模型返回 `{"translations":[{"id":1,"text":"…"}]}` → 对应回 entry → 推给悬浮窗。
 4. **模式二 vlm_direct**（`pipeline.VlmDirectRecognizer`）：整块 ROI 的 PNG（data URL）直接发给视觉模型，要求返回 `{"lines":[{"channel":"…","speaker":"…","text":"…","translation":"…"}]}`；按 `text` 去重后入 Session。
-5. **同一行只翻一次**（`session.py`）：key 为消息文本的规范化形式——NFKC、去掉空白、把 `ㅋㅋㅋ`/`ㅠㅠㅠ` 这类连续初声压成两个、对 ≥4 字的行做编辑距离模糊匹配（阈值 0.88）。本局内见过的 key 不再进 LLM。重复出现的同一行直接命中已有译文 / 不再请求。新对局用 `Ctrl+Alt+N` 或空闲 20 分钟自动清空。
+5. **同一行只翻一次**（`session.py`）：key 为消息文本的规范化形式——NFKC、去掉空白、把 `ㅋㅋㅋ`/`ㅠㅠㅠ` 这类连续初声压成两个、对 ≥4 字的行做编辑距离模糊匹配（阈值 0.88）。本局内见过的 key 不再进 LLM。重复出现的同一行直接命中已有译文 / 不再请求。新对局用控制面板的「新会话」按钮或空闲 20 分钟自动清空。
 6. **换行 / 续行合并**（`textnorm.merge_ocr_lines`）：`[频道] 名字 (英雄): ...` 开头的行算新消息；它后面没有这个前缀、又不像系统消息（以 `!`/`습니다`/`합니다` 等结尾）的行会拼回上一条消息的 text 再翻译。所以 Shift+Enter 手动换行和长消息自动折行都只占一条 Entry、一个 `max_lines` 名额。这是启发式；系统提示行保持独立，VLM 的提示词也要求模型把折行合成一条。
    OCR 行可能带 `15:30` 时间戳和空的 `[]` 频道，解析前会剥掉。用 KOR 模式识别到中文行会产生「汉字 + 乱码韩文」；如果**消息正文**里汉字多于韩文就丢掉（频道/英雄名里的汉字不算），避免把中文测试发言当韩文乱翻。只有时间戳+玩家名、没有正文的空行（`20:20 [] truway(누)：`）会直接丢弃；如果模型仍返回 `text` 为空但带 `note`，该条会标成 `skipped` 并在悬浮窗显示 note，不再重试报错。
 7. **失败重试**：翻译失败的行保持 pending，attempt 最多 3 次；worker 每 ~2 秒重试一次，错误会显示在悬浮窗标题栏。
@@ -144,11 +134,11 @@ capture thread                 worker thread                         Tk main thr
 
 ## 已测 / 没测
 
-- `python -X utf8 -m unittest discover -s tests`：71 个测试通过（含 MockTransport 的云端 OCR / LLM / VLM 端到端、悬浮窗预览示例数据结构、RGBA 背景/文字 alpha 独立性和预乘 BGRA 字节序、多行消息续行合并 / 系统消息不误拼、OCR 时间戳和中文噪声过滤、只有时间+名字的空行过滤与「空译文+note」的 skipped 状态、OCR 原始行和 LLM 原始返回的日志、聊天测试集的 schema / 筛选 / 随机间隔 / 发送循环 mock 测试、控制面板的日志队列 / 状态标签测试，以及移动模式的边框/提示帧和默认热键测试）。
-- 冒烟：真实截屏 → 触发 → 假识别器 → 分层悬浮窗渲染/显隐 → 退出热键，整条 Application 循环跑通；`preview-overlay` 的实际桌面截图也核对过。
+- `python -X utf8 -m unittest discover -s tests`：69 个测试通过（含 MockTransport 的云端 OCR / LLM / VLM 端到端、悬浮窗预览示例数据结构、RGBA 背景/文字 alpha 独立性和预乘 BGRA 字节序、多行消息续行合并 / 系统消息不误拼、OCR 时间戳和中文噪声过滤、只有时间+名字的空行过滤与「空译文+note」的 skipped 状态、OCR 原始行和 LLM 原始返回的日志、聊天测试集的 schema / 筛选 / 随机间隔 / 发送循环 mock 测试、控制面板的日志队列 / 状态标签测试，以及移动模式的边框/提示帧测试）。
+- 冒烟：真实截屏 → 触发 → 假识别器 → 分层悬浮窗渲染/显隐 → 停止，整条 Application 循环跑通；`preview-overlay` 的实际桌面截图也核对过。
 - 已用真实百度 OCR + `deepseek-flash` 在韩服练习模式实测（4K、开了聊天时间戳）：自动识别到韩文行、过滤掉中文测试行，悬浮窗显示「中路MISS」「去大龙，没闪现」，悬浮窗和框选 ROI 都正常。启动时 Tk 隐窗口会短暂抢焦点，`_restore_foreground` 会把焦点还给原窗口（验证过游戏保持前台）。
-- 控制面板冒烟：用临时假配置验证了 启动→停止→再启动→停止、`Ctrl+Alt+Q` 只停服务保留面板、运行中关窗确认后停止退出；每次都确认悬浮窗已销毁、capture/worker/hotkeys 线程退出、第二次启动能正常注册热键。也验证了 `pythonw` 无黑框启动、Toplevel 框选（模拟鼠标拖拽）和无对局窗口时的警告路径，以及真实对局（练习模式）前台时面板能正常启动/停止。
-- 移动悬浮窗实测（练习模式，游戏在前台）：`Ctrl+Alt+G` 进入移动模式 → 鼠标拖拽 +160,+90 → `overlay.x/y` 写回 config 并恢复点击穿透；Esc 取消（轮询）、改 config 的 x/y 热重载、复位位置都验证过。同时发现 LoL 占前台时 `RegisterHotKey` 收不到 `WM_HOTKEY`，已把 HotkeyManager 改成 25ms `GetAsyncKeyState` 轮询，游戏里也能用。
+- 控制面板冒烟：用临时假配置验证了 启动→停止→再启动→停止、运行中关窗确认后停止退出；每次都确认悬浮窗已销毁、capture/worker 线程退出、第二次启动能正常。也验证了 `pythonw` 无黑框启动、Toplevel 框选（模拟鼠标拖拽）和无对局窗口时的警告路径，以及真实对局（练习模式）前台时面板能正常启动/停止。
+- 按钮移动悬浮窗实测（练习模式，游戏在前台）：控制面板点「解锁移动」→ 鼠标拖拽 +160,+90 → `overlay.x/y` 写回 config 并恢复点击穿透；右键取消、改 config 的 x/y 热重载、复位位置、显示/隐藏、新会话都验证过。没有全局热键、键盘钩子或 `GetAsyncKeyState` 轮询。
 - 没在排位/大量真实对局里长时间跑；`bright_threshold`、`band_height` 是基于这次 4K/25 号字 HUD 的截图，换分辨率或 HUD 缩放要重选 region 再调。
 
 ## 测试集与随机回放
@@ -178,7 +168,7 @@ python tools/simulate_chat.py --team-only                  # 不发送 /all（�
 
 ## 隐私/合规
 
-- 不注入、不 hook、不读游戏内存，只对屏幕 ROI 截图——和录屏软件同一类读屏。
+- 不注入、不 hook、不读游戏内存，也不用全局热键 / 键盘钩子 / 按键轮询；主程序只对屏幕 ROI 截图——和录屏软件同一类读屏。
 - 但截图（或 OCR 文本）会发给**你配置的**云端 OCR / 大模型；聊天内容可能包含个人信息，请知情后使用。
 - 每次 OCR 的原始行（`OCR raw lines (N): [...]`）和大模型原始返回（`LLM raw response (model): {...}`）会以 INFO 打到控制台日志，里面会包含聊天内容；不想留就别把终端输出存盘。Session 本身仍只在内存里。`config.json` 在 `.gitignore` 里，API key 优先放环境变量。
 - 这个项目与 Riot / Overwolf 无关，不是官方工具。
@@ -203,9 +193,8 @@ loltrans/llm.py            OpenAI 兼容客户端、提示词、JSON 解析
 loltrans/pipeline.py       两套识别方案 + build_recognizer(cfg)
 loltrans/overlay.py        Win32 分层窗口（UpdateLayeredWindow、逐像素 alpha、点击穿透）
 loltrans/overlay_render.py Pillow RGBA 帧渲染（背景/文字独立透明度、预乘 BGRA）
-loltrans/hotkeys.py        GetAsyncKeyState 轮询全局热键（游戏前台也生效）
 loltrans/region_picker.py  拖拽框选 ROI（自动激活 LoL 对局窗口）
-loltrans/app.py            线程、队列、重试、热键绑定
+loltrans/app.py            线程、队列、重试、UI action 队列
 tests/                     unittest（全部离线 mock）
 ```
 

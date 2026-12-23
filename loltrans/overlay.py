@@ -9,7 +9,6 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
-import threading
 from ctypes import wintypes
 
 from .overlay_render import premultiplied_bgra, render_frame
@@ -30,9 +29,6 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONDOWN = 0x0204
-WM_KEYDOWN = 0x0100
-VK_ESCAPE = 0x1B
-WM_APP_MOVE_ESC = 0x8000 + 17
 GWL_EXSTYLE = -20
 SWP_NOSIZE = 0x0001
 SWP_NOZORDER = 0x0004
@@ -220,8 +216,6 @@ class OverlayWindow:
         self._wndproc_cb = None
         self._move_mode = False
         self._dragging = False
-        self._esc_stop: threading.Event | None = None
-        self._esc_thread: threading.Thread | None = None
         self._drag_offset = (0, 0)
         self._move_origin = (self.x, self.y)
         self._move_prev_foreground = 0
@@ -292,7 +286,7 @@ class OverlayWindow:
         return self._move_mode
 
     def _apply_move_exstyle(self, moving: bool) -> None:
-        '''Clear click-through/no-activate in move mode so mouse drags and Esc reach the window.'''
+        '''Clear click-through/no-activate in move mode so mouse drags reach the window.'''
         if not self._hwnd:
             return
         ex = self._base_exstyle
@@ -319,42 +313,8 @@ class OverlayWindow:
         self._move_mode = True
         self._dragging = False
         self._apply_move_exstyle(True)
-        self._start_esc_poll()
         self._draw()
         return True
-
-    def _start_esc_poll(self) -> None:
-        '''Poll Esc with GetAsyncKeyState in a tiny thread (RegisterHotKey is swallowed by LoL).'''
-        self._stop_esc_poll()
-        stop = threading.Event()
-        self._esc_stop = stop
-        hwnd = self._hwnd
-
-        def poll() -> None:
-            u = ctypes.windll.user32
-            while not stop.wait(0.025):
-                if not self._move_mode:
-                    break
-                if u.GetAsyncKeyState(VK_ESCAPE) & 0x8000:
-                    try:
-                        u.PostMessageW(hwnd, WM_APP_MOVE_ESC, 0, 0)
-                    except Exception:
-                        pass
-                    break
-
-        self._esc_thread = threading.Thread(target=poll, name='overlay-esc', daemon=True)
-        self._esc_thread.start()
-
-    def _stop_esc_poll(self) -> None:
-        '''Stop the move-mode Esc poller (safe to call from the Tk thread or a callback).'''
-        stop = self._esc_stop
-        self._esc_stop = None
-        if stop is not None:
-            stop.set()
-        th = self._esc_thread
-        self._esc_thread = None
-        if th is not None and th.is_alive() and th is not threading.current_thread():
-            th.join(timeout=0.3)
 
     def cancel_move_mode(self) -> None:
         '''Leave move mode and restore the position from before the drag started.'''
@@ -374,7 +334,6 @@ class OverlayWindow:
         '''Restore normal styles/focus/redraw after move mode ends.'''
         self._move_mode = False
         self._dragging = False
-        self._stop_esc_poll()
         self._apply_move_exstyle(False)
         try:
             self._draw()
@@ -421,16 +380,13 @@ class OverlayWindow:
         return self._move_window_to(int(x), int(y))
 
     def _wndproc(self, hwnd, msg, wparam, lparam):
-        '''Window procedure: hit-testing, plus drag/right-click/Esc handling in move mode.'''
+        '''Window procedure: hit-testing, plus drag/right-click handling in move mode.'''
         if msg == WM_NCHITTEST:
             return HTCLIENT if (self._move_mode or not self.click_through) else HTTRANSPARENT
         if msg == WM_ERASEBKGND:
             return 1
         if self._move_mode:
             try:
-                if msg == WM_APP_MOVE_ESC:
-                    self.cancel_move_mode()
-                    return 0
                 if msg == WM_LBUTTONDOWN and not self._dragging:
                     pt = wintypes.POINT()
                     ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
@@ -448,9 +404,6 @@ class OverlayWindow:
                     self._finish_drag()
                     return 0
                 if msg == WM_RBUTTONDOWN:
-                    self.cancel_move_mode()
-                    return 0
-                if msg == WM_KEYDOWN and int(wparam) == VK_ESCAPE:
                     self.cancel_move_mode()
                     return 0
             except Exception:
@@ -510,7 +463,7 @@ class OverlayWindow:
         self._dirty = False
 
     def toggle(self) -> None:
-        '''Show or hide the overlay in response to the hotkey.'''
+        '''Show or hide the overlay when the control panel requests it.'''
         if self._closed or not self._hwnd:
             return
         if self._move_mode:
@@ -551,7 +504,6 @@ class OverlayWindow:
                 ctypes.windll.user32.ReleaseCapture()
             except Exception:
                 pass
-        self._stop_esc_poll()
         self._closed = True
         u = ctypes.windll.user32
         g = ctypes.windll.gdi32

@@ -1,4 +1,4 @@
-'''Tests for config loading/validation/env resolution and hotkey parsing.'''
+'''Tests for config loading, validation and env resolution.'''
 import json
 import os
 import tempfile
@@ -8,7 +8,6 @@ from unittest import mock
 
 from loltrans.config import (DEFAULT_CONFIG, ConfigError, load_config, missing_requirements,
                              update_config_file, validate_config)
-from loltrans.hotkeys import MOD_ALT, MOD_CONTROL, parse_hotkey
 
 
 class ConfigTests(unittest.TestCase):
@@ -22,11 +21,6 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(cfg['vlm']['model'], 'my-vlm')
             self.assertEqual(cfg['vlm']['api_key'], 'env-key')
             self.assertEqual(cfg['llm']['model'], DEFAULT_CONFIG['llm']['model'])
-
-    def test_default_hotkeys_include_move_overlay(self):
-        self.assertEqual(DEFAULT_CONFIG['hotkeys']['move_overlay'], 'ctrl+alt+g')
-        self.assertEqual(parse_hotkey(DEFAULT_CONFIG['hotkeys']['move_overlay']),
-                         (MOD_CONTROL | MOD_ALT, ord('G')))
 
     def test_missing_requirements_mentions_region_and_keys(self):
         probs = missing_requirements(DEFAULT_CONFIG)
@@ -56,14 +50,4 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(raw['region'], [1, 2, 300, 200])
             self.assertEqual(raw['llm']['api_key'], 'env:DEEPSEEK_API_KEY')
 
-
-class HotkeyTests(unittest.TestCase):
-    def test_parse(self):
-        self.assertEqual(parse_hotkey('ctrl+alt+q'), (MOD_CONTROL | MOD_ALT, ord('Q')))
-        self.assertEqual(parse_hotkey('Ctrl + Shift + F9')[1], 0x78)
-        self.assertEqual(parse_hotkey('ctrl+alt+h')[1], ord('H'))
-        with self.assertRaises(ValueError):
-            parse_hotkey('ctrl+alt+notakey')
-        with self.assertRaises(ValueError):
-            parse_hotkey('ctrl')
 

@@ -176,7 +176,7 @@ def render_frame(entries: list[dict], error: str | None, mode_label: str,
     max_w = w - PAD_X * 2
     header_size = max(8, fs - 1)
     if moving:
-        head = '拖动移动 · 松开保存 · 右键/Esc 取消'
+        head = '拖动移动 · 松开保存 · 右键取消'
     else:
         head = f'LoL 翻译 · {mode_label}'
         if error:
@@ -232,7 +232,7 @@ def render_frame(entries: list[dict], error: str | None, mode_label: str,
                 y += a + d + LINE_GAP
             y += BLOCK_GAP
     elif tx_a:
-        hint_lines = ['等待聊天…', 'Ctrl+Alt+H 显隐 · Ctrl+Alt+G 移动 · Ctrl+Alt+Q 停止']
+        hint_lines = ['等待聊天…', '显示/隐藏、移动、停止：都在控制面板里操作']
         hy = content_top + 4
         for i, line in enumerate(hint_lines):
             size = zh_size if i == 0 else max(8, fs - 2)

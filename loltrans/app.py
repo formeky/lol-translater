@@ -1,4 +1,4 @@
-'''Application wiring: capture thread, recognizer worker, Tk overlay, hotkeys.'''
+'''Application wiring: capture thread, recognizer worker, Tk overlay, UI action queue.'''
 from __future__ import annotations
 
 import ctypes
@@ -8,12 +8,10 @@ import queue
 import threading
 import time
 import tkinter as tk
-from typing import Callable
 
 from .capture import grab, screen_size
 from .config import missing_requirements, validate_config
 from .detector import BandChangeDetector
-from .hotkeys import HotkeyManager
 from .overlay import OverlayWindow
 from .pipeline import build_recognizer
 from .session import Session
@@ -42,9 +40,8 @@ def _put_latest(q: queue.Queue, item) -> None:
 
 
 class Application:
-    '''Owns the session, recognizer, detector, queues, threads, overlay and hotkeys.'''
-    def __init__(self, cfg: dict, config_path: str | None = None,
-                 on_quit: Callable[[], None] | None = None):
+    '''Owns the session, recognizer, detector, queues, threads and overlay.'''
+    def __init__(self, cfg: dict, config_path: str | None = None):
         '''Validate the config and construct the detector, recognizer, session, queues and state.'''
         validate_config(cfg)
         problems = missing_requirements(cfg)
@@ -71,7 +68,6 @@ class Application:
         ov = cfg.get('overlay') or {}
         self.max_lines = max(1, int(ov.get('max_lines', 6)))
         self.idle_minutes = float((cfg.get('session') or {}).get('idle_reset_minutes', 20))
-        self.on_quit = on_quit
         self._owns_root = False
         self._started = False
         self._finished = False
@@ -81,7 +77,6 @@ class Application:
         self.action_queue: queue.Queue = queue.Queue()
         self.stop_event = threading.Event()
         self._threads: list[threading.Thread] = []
-        self.hotkeys: HotkeyManager | None = None
         self.root: tk.Tk | None = None
         self.overlay: OverlayWindow | None = None
         self._last_retry = 0.0
@@ -259,7 +254,7 @@ class Application:
             log.exception('保存 overlay.x/y 失败')
 
     def toggle_move_overlay(self) -> None:
-        '''Hotkey/button handler: enter move mode, or cancel it if already active.'''
+        '''UI button handler: enter move mode, or cancel it if already active.'''
         ov = self.overlay
         if ov is None:
             return
@@ -270,7 +265,7 @@ class Application:
         if not ov.visible:
             ov.toggle()
         if ov.start_move_mode():
-            log.info('移动模式：拖动悬浮窗，松开保存；右键/Esc/再按热键取消。')
+            log.info('移动模式：拖动悬浮窗，松开保存；右键或再点「解锁移动」取消。')
 
     def reset_overlay_position(self) -> tuple[int, int] | None:
         '''Reset overlay.x/y to null (auto: right of chat box) and move immediately if running.'''
@@ -294,7 +289,7 @@ class Application:
         return x, y
 
     def _handle_action(self, action: str) -> None:
-        '''Handle a hotkey action name: toggle overlay/move mode, reset session, or quit.'''
+        '''Handle a UI action name from the control panel: toggle overlay, move it, or reset the session.'''
         if action == 'toggle_overlay' and self.overlay is not None:
             self.overlay.toggle()
         elif action == 'move_overlay':
@@ -303,15 +298,9 @@ class Application:
             self.session.reset()
             self._push_ui()
             log.info('已手动开始新会话')
-        elif action == 'quit':
-            log.info('收到退出热键')
-            if self.on_quit is not None:
-                self.on_quit()
-            else:
-                self.stop()
 
     def _drain_actions(self) -> None:
-        '''Tk timer: process all queued hotkey actions.'''
+        '''Tk timer: process all queued UI actions from the control panel.'''
         if self.stop_event.is_set():
             return
         try:
@@ -346,7 +335,7 @@ class Application:
             pass
 
     def start(self, root=None, *, owns_root: bool = False, withdraw_root: bool = False) -> None:
-        '''Attach the overlay and hotkeys to root (or a new hidden root) and start the worker threads.'''
+        '''Attach the overlay to root (or a new hidden root) and start the worker threads.'''
         if self._started or self._finished:
             raise RuntimeError('Application is already started or already stopped; create a new instance')
         if root is None:
@@ -367,18 +356,13 @@ class Application:
             if not ov.get('enabled', True):
                 self.overlay.toggle()
             self.overlay.render([], None)
-            log.info('LoL Translator started. mode=%s hotkeys=%s', self.mode, self.cfg.get('hotkeys'))
-            log.info('区域: %s。Ctrl+Alt+H 显隐，Ctrl+Alt+N 新会话，Ctrl+Alt+G 移动悬浮窗，Ctrl+Alt+Q 停止/退出。', self.region)
+            log.info('LoL Translator started. mode=%s', self.mode)
+            log.info('区域: %s。显隐、新会话、移动和停止都在控制面板里操作。', self.region)
 
             for target, name in ((self._capture_loop, 'capture'), (self._worker_loop, 'worker')):
                 th = threading.Thread(target=target, name=name, daemon=True)
                 th.start()
                 self._threads.append(th)
-
-            hk = self.cfg.get('hotkeys') or {}
-            if hk:
-                self.hotkeys = HotkeyManager(hk, self.action_queue.put)
-                self.hotkeys.start()
 
             self.root.after(100, self._drain_ui)
             self.root.after(100, self._drain_actions)
@@ -404,21 +388,11 @@ class Application:
             self.stop()
 
     def request_stop(self) -> None:
-        '''Non-blocking stop request: wake worker loops and hotkeys (safe to call from Tk).'''
+        '''Non-blocking stop request: wake the capture/worker loops (safe to call from Tk).'''
         self.stop_event.set()
-        if self.hotkeys is not None:
-            try:
-                self.hotkeys.stop()
-            except Exception:
-                log.exception('hotkey stop failed')
 
     def join_workers(self, timeout: float = 0.6) -> None:
-        '''Join hotkey/worker threads after request_stop(); safe from a background thread.'''
-        if self.hotkeys is not None:
-            try:
-                self.hotkeys.join(timeout=1.0)
-            except Exception:
-                log.exception('hotkey join failed')
+        '''Join the capture/worker threads after request_stop(); safe from a background thread.'''
         for th in self._threads:
             th.join(timeout=timeout)
 

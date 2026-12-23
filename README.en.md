@@ -38,34 +38,25 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # Baidu OCR Secret Key (SK)
 
 If you prefer a GUI, double-click `start_gui.bat` in the repository root (or run `python run.py gui`) and use the 启动 / 停止 buttons there; see “GUI control panel” below.
 
-Default hotkeys (change them in `hotkeys`):
-
-| Hotkey | Action |
-| --- | --- |
-| `Ctrl+Alt+H` | Show / hide the overlay |
-| `Ctrl+Alt+N` | Start a new session manually (clears this match's dedupe and context) |
-| `Ctrl+Alt+G` | Enter overlay drag-to-move mode (press again to cancel) |
-| `Ctrl+Alt+Q` | Quit (in the control panel: stop translation and keep the panel) |
-
-> Hotkeys are detected by polling `GetAsyncKeyState` every 25 ms (no keyboard hook); League swallows `RegisterHotKey`/`WM_HOTKEY` while it holds foreground focus, so polling also makes them work in-game.
+**No global hotkeys** (avoiding clashes with game keys): show/hide the overlay, start a new session, unlock/move and stop are all buttons in the control panel; there is no keyboard hook and no key polling.
 
 ### GUI control panel
 
 No CLI needed: double-click `start_gui.bat` in the repository root (starts with `pythonw`, no console window), or run `python run.py gui`.
 
-The panel shows the state (not started / starting / running / stopping), current mode, chat region and config path, with buttons **启动** (Start), **停止** (Stop), **移动悬浮窗** (Move overlay), **复位悬浮窗** (Reset position), **框选聊天区域** (Pick region) and **打开 config.json** (Open config), plus a log pane (last 500 lines).
+The panel shows the state (not started / starting / running / stopping), current mode, chat region and config path, with buttons **启动** (Start), **停止** (Stop), **解锁移动** (Unlock to move), **复位悬浮窗** (Reset position), **显示/隐藏悬浮窗** (Show/hide overlay), **新会话** (New session), **框选聊天区域** (Pick region) and **打开 config.json** (Open config), plus a log pane (last 500 lines).
 
 - **启动**: validates the config, brings the game window back to the foreground, then starts the capture/worker threads and the overlay (if no game window is found it only warns and still starts). The overlay and the panel share one Tk root; every Start is a fresh session (dedupe + context cleared).
-- **停止** or `Ctrl+Alt+Q` stops the translation service and hotkeys but keeps the panel open so you can start again.
+- **停止** stops the translation service but keeps the panel open so you can start again.
 - Closing the panel while the service runs first asks “停止并退出？” and then stops and exits.
 - **框选聊天区域** reuses the fullscreen picker as a Toplevel on the same Tk event loop and writes the selection back to `config.json` without leaving the panel.
-- **Move overlay** (`移动悬浮窗`): while running, press `Ctrl+Alt+G` or click the button to enter drag mode (click-through is temporarily disabled; the header changes to a drag hint and an accent border appears). Drag the overlay and release to write `overlay.x/y` back to `config.json` and restore click-through; press `Esc`, right-click, or `Ctrl+Alt+G` again before dragging to cancel and restore the original position. **Reset position** (`复位悬浮窗`) sets x/y to null (auto: right of the chat box) and moves immediately while running. Editing `overlay.x/y` in `config.json` hot-reloads too.
-- All other hotkeys and the CLI (`python run.py`) start/quit behavior are unchanged.
+- **Unlock to move** (`解锁移动`): while running, click the button; click-through is temporarily disabled, the header changes to a drag hint and an accent border appears. Drag the overlay and release to write `overlay.x/y` back to `config.json` and re-lock it (click-through restored). Right-click or click the button again before dragging to cancel and restore the original position; move mode listens to no keyboard input (no Esc, no global hotkey). **Reset position** (`复位悬浮窗`) sets x/y to null (auto: right of the chat box) and moves immediately while running. Editing `overlay.x/y` in `config.json` hot-reloads too.
+- **Show/hide overlay** (`显示/隐藏悬浮窗`) and **New session** (`新会话`) replace the old hotkey actions; the CLI (`python run.py`) start/quit behavior is unchanged.
 
 Other debug commands:
 
 - `python run.py gui`: open the GUI control panel (same as double-clicking `start_gui.bat`).
-- `python run.py preview-overlay`: **preview the overlay only** (canned Chinese/Korean sample data; no screenshot, no API calls, no region/key required). It switches frames every 2.5 s to demonstrate “translating → translation” and the “ocr?” annotation; `Ctrl+Alt+H` toggles visibility, `Ctrl+Alt+Q` quits. `--seconds 10` closes after 10 s; `--font-size 24` temporarily overrides the font size (without changing config); `--max-lines 2` overrides the entry count. While previewing, editing and saving `overlay.font_size` / `background_opacity` / `text_opacity` / `max_lines` in `config.json` hot-reloads within 2.5 s. The main app checks config mtime once per second and hot-reloads these style fields too (other fields still need a restart).
+- `python run.py preview-overlay`: **preview the overlay only** (canned Chinese/Korean sample data; no screenshot, no API calls, no region/key required). It switches frames every 2.5 s to demonstrate “translating → translation” and the “ocr?” annotation; a small preview window with a 关闭预览 (Close preview) button appears (Esc also closes it locally). `--seconds 10` closes it automatically after 10 s; `--font-size 24` temporarily overrides the font size (without changing config); `--max-lines 2` overrides the entry count. While previewing, editing and saving `overlay.font_size` / `background_opacity` / `text_opacity` / `max_lines` in `config.json` hot-reloads within 2.5 s. The main app checks config mtime once per second and hot-reloads these style fields too (other fields still need a restart).
 - `python run.py capture --out roi.png`: save the current ROI as a PNG to verify the region is correct.
 - `python run.py once`: run one recognition pass on the current screen with the current mode and print the result (this does call APIs).
 - `python run.py say "미드 미아"`: for testing — uses SendInput Unicode to **simulate the keyboard**, types text into in-game chat and presses Enter (supports `\n` via Shift+Enter). LoL's chat ignores the Windows clipboard, so `Ctrl+V` cannot paste Korean copied from outside; this command bypasses the clipboard and needs no Korean IME. If the chat input is already open (cursor visible), add `--no-enter`; otherwise just use `say` (it presses Enter first to open the input).
@@ -96,8 +87,7 @@ Other debug commands:
 | `cloud_ocr.timeout_s` | OCR timeout in seconds |
 | `llm.*` | Text LLM (OpenAI-compatible `/chat/completions`): base_url, api_key, model, temperature, max_tokens, timeout_s, context_lines, max_batch, json_mode |
 | `vlm.*` | Vision LLM for direct image reading; same fields as `llm.*` (no max_batch). `context_lines` controls how many old translations are provided as context |
-| `overlay.*` | x/y (null = place right of the chat box), width, height, **background_opacity** (0–1, default 0.55), **text_opacity** (0–1, default 1.0), **max_lines** (how many recent “message entries” to hand to the overlay, default 6; each entry has translation + original. The actual number shown is also limited by height/font_size, and only the newest entries that fit are shown), font_size, click_through. The old `opacity` is accepted as a fallback for background_opacity. x/y can be changed by dragging with `Ctrl+Alt+G` and hot-reloads |
-| `hotkeys.*` | Four hotkeys (toggle_overlay / reset_session / move_overlay / quit), syntax e.g. `ctrl+alt+q` |
+| `overlay.*` | x/y (null = place right of the chat box), width, height, **background_opacity** (0–1, default 0.55), **text_opacity** (0–1, default 1.0), **max_lines** (how many recent “message entries” to hand to the overlay, default 6; each entry has translation + original. The actual number shown is also limited by height/font_size, and only the newest entries that fit are shown), font_size, click_through. The old `opacity` is accepted as a fallback for background_opacity. x/y can be changed by dragging after clicking 解锁移动 and hot-reloads |
 | `session.idle_reset_minutes` | Auto-clear the session after this many minutes without new lines; default 20 |
 
 `env:VAR` references are resolved from environment variables; an empty or unset variable is reported as a missing key. Keys can also be written directly into `config.json` (but don't commit it).
@@ -118,14 +108,14 @@ Set `mode` to `vlm_direct` and make sure `vlm.model` accepts image input (for ex
 capture thread                 worker thread                         Tk main thread
   grab(region) every 250ms       inbox.get()                            drain ui_queue
   BandChangeDetector.update  ->  OCR / VLM -> Session -> LLM      ->  draw overlay
-  stable new mask -> inbox       push snapshot to ui_queue             hotkeys via action_queue
+  stable new mask -> inbox       push snapshot to ui_queue             UI buttons via action_queue
 ```
 
 1. **Capture only the ROI**: `capture.grab(region)` uses Pillow ImageGrab on `[x1,y1,x2,y2]` and never touches the game process.
 2. **Change detection** (`detector.py`): looks only at the bottom `band_height` pixels of the ROI; builds a binary mask of `max(R,G,B) >= bright_threshold`, hashes it, and triggers only when the new mask stays unchanged for `stable_frames` consecutive frames. Blank (faded-out) does not trigger. A one-frame background flicker is only a candidate and does not fire. After triggering, it waits `settle_ms` and grabs a fresh frame for the worker.
 3. **Mode 1: cloud_ocr_llm** (`pipeline.CloudOcrLlmRecognizer`): cloud OCR lines → `Session.ingest_ocr_lines` keeps only lines containing Hangul → dedupe → untranslated lines form a batch; the latest `llm.context_lines` translated lines are passed as context → text LLM returns `{"translations":[{"id":1,"text":"…"}]}` → map back to entries → push to the overlay.
 4. **Mode 2: vlm_direct** (`pipeline.VlmDirectRecognizer`): the whole ROI as a PNG data URL is sent to the vision model, which must return `{"lines":[{"channel":"…","speaker":"…","text":"…","translation":"…"}]}`; lines are deduplicated by `text` and added to the Session.
-5. **Translate each line once** (`session.py`): the key is the normalized message text — NFKC, strip whitespace, collapse jamo runs like `ㅋㅋㅋ`/`ㅠㅠㅠ` to two, and fuzzy edit-distance matching for lines ≥4 chars (threshold 0.88). Keys already seen in this match are not sent to the LLM again; repeated lines hit the existing translation / trigger no request. Start a new match with `Ctrl+Alt+N` or automatically after 20 idle minutes.
+5. **Translate each line once** (`session.py`): the key is the normalized message text — NFKC, strip whitespace, collapse jamo runs like `ㅋㅋㅋ`/`ㅠㅠㅠ` to two, and fuzzy edit-distance matching for lines ≥4 chars (threshold 0.88). Keys already seen in this match are not sent to the LLM again; repeated lines hit the existing translation / trigger no request. Start a new match with the control panel's 新会话 button or automatically after 20 idle minutes.
 6. **Wrapped / continuation merging** (`textnorm.merge_ocr_lines`): a line starting with `[channel] Name (Champion): ...` is a new message; following lines without this prefix that don't look like system messages (ending in `!`/`습니다`/`합니다`, etc.) are appended to the previous message's text before translation. So both Shift+Enter manual newlines and long-message auto-wrap occupy one Entry and one `max_lines` slot. This is heuristic; system lines stay separate, and the VLM prompt also asks the model to merge wrapped lines into one.
    OCR lines may carry `15:30` timestamps and an empty `[]` channel; both are stripped before parsing. Recognizing Chinese text with the KOR model produces “Han characters + garbled Hangul”; if **the message body** contains more Han characters than Hangul it is dropped (Han inside the channel/champion prefix does not count), avoiding translating Chinese test messages as Korean. A header-only line with just a timestamp + player name (`20:20 [] truway(누)：`) is dropped. If the model still returns an empty `text` with a `note`, the entry is marked `skipped` and the overlay shows the note instead of retrying and raising errors.
 7. **Failure retries**: failed translations stay pending, up to 3 attempts; the worker retries about every 2 seconds, and errors are shown in the overlay header.
@@ -144,11 +134,11 @@ capture thread                 worker thread                         Tk main thr
 
 ## Tested / not tested
 
-- `python -X utf8 -m unittest discover -s tests`: 71 tests pass (including MockTransport end-to-end cloud OCR / LLM / VLM, overlay preview sample data, RGBA background/text alpha independence and premultiplied BGRA byte order, wrapped-message merging / no false merging of system messages, OCR timestamps and Chinese-noise filtering, header-only line filtering and the empty-translation-with-note `skipped` state, logging of raw OCR lines and LLM responses, chat dataset schema / filters / random gaps / send-loop mock tests, the control panel's log-queue / state-label tests, and the move-mode frame/hint and default-hotkey tests).
-- Smoke test: real screen capture → trigger → fake recognizer → layered overlay render/show/hide → quit hotkey ran through the whole Application loop; the actual desktop screenshot of `preview-overlay` was also checked.
+- `python -X utf8 -m unittest discover -s tests`: 69 tests pass (including MockTransport end-to-end cloud OCR / LLM / VLM, overlay preview sample data, RGBA background/text alpha independence and premultiplied BGRA byte order, wrapped-message merging / no false merging of system messages, OCR timestamps and Chinese-noise filtering, header-only line filtering and the empty-translation-with-note `skipped` state, logging of raw OCR lines and LLM responses, chat dataset schema / filters / random gaps / send-loop mock tests, the control panel's log-queue / state-label tests, and the move-mode frame/hint tests).
+- Smoke test: real screen capture → trigger → fake recognizer → layered overlay render/show/hide → stop ran through the whole Application loop; the actual desktop screenshot of `preview-overlay` was also checked.
 - Real Baidu OCR + `deepseek-flash` were tested in a Korean-server practice game (4K, with chat timestamps enabled): Korean lines were recognized, Chinese test lines were filtered, and the overlay showed “中路MISS” and “去大龙，没闪现”; both the overlay and picked ROI worked. Starting the app makes Tk's hidden root briefly steal focus; `_restore_foreground` gives focus back to the previous window (verified the game stayed in front).
-- Control panel smoke test (temporary dummy config): Start → Stop → Start → Stop, `Ctrl+Alt+Q` stopping the service while keeping the panel, and closing after confirming while running. Each stop confirmed the overlay window was destroyed, capture/worker/hotkeys threads exited, and a second start could start again. Also checked `pythonw` launch without a console, the Toplevel picker with a simulated drag, the no-game warning path, and starting/stopping while a real game (practice tool) held the foreground.
-- Overlay move-mode test (practice game in the foreground): `Ctrl+Alt+G` entered move mode → a mouse drag of +160,+90 px wrote `overlay.x/y` to config and restored click-through; Esc cancel (polling), live x/y reload from config, and Reset position were also verified. Also found that `RegisterHotKey`/`WM_HOTKEY` gets no events while LoL holds foreground focus, so HotkeyManager now polls `GetAsyncKeyState` every 25 ms and hotkeys work in-game too.
+- Control panel smoke test (temporary dummy config): Start → Stop → Start → Stop, and closing after confirming while running. Each stop confirmed the overlay window was destroyed, capture/worker threads exited, and a second start could start again. Also checked `pythonw` launch without a console, the Toplevel picker with a simulated drag, the no-game warning path, and starting/stopping while a real game (practice tool) held the foreground.
+- Button-only move-mode test (practice game in the foreground): click 解锁移动 in the control panel → a mouse drag of +160,+90 px wrote `overlay.x/y` to config and restored click-through; right-click cancel, live x/y reload from config, Reset position, Show/hide overlay and New session were also verified. No global hotkeys, keyboard hooks or `GetAsyncKeyState` polling.
 - Not run for long stretches in ranked or many real matches; `bright_threshold` and `band_height` are based on this 4K / 25 px HUD screenshot. Re-pick the region and tune them if resolution or HUD scale changes.
 
 ## Test set and random replay
@@ -178,7 +168,7 @@ The full 133 messages need about 10 minutes of random waits (plus about 1.5 s of
 
 ## Privacy / compliance
 
-- No injection, no hooking, no reading game memory — only screenshots of the screen ROI, the same class of screen reading as recording software.
+- No injection, no hooking, no reading game memory, no global hotkeys / keyboard hooks / key polling; the main app only screenshots the screen ROI, the same class of screen reading as recording software.
 - However, screenshots (or OCR text) are sent to the cloud OCR / LLM **you configured**; chat may contain personal information, so use it knowingly.
 - The raw OCR lines (`OCR raw lines (N): [...]`) and the raw LLM response (`LLM raw response (model): {...}`) of every call are logged at INFO to the console, including chat content; don't save terminal output if you don't want it kept. The Session itself is memory-only. `config.json` is in `.gitignore`; prefer environment variables for API keys.
 - This project is not affiliated with Riot / Overwolf and is not an official tool.
@@ -203,9 +193,8 @@ loltrans/llm.py            OpenAI-compatible client, prompts, JSON parsing
 loltrans/pipeline.py       the two recognition pipelines + build_recognizer(cfg)
 loltrans/overlay.py        Win32 layered window (UpdateLayeredWindow, per-pixel alpha, click-through)
 loltrans/overlay_render.py Pillow RGBA frame rendering (independent background/text opacity, premultiplied BGRA)
-loltrans/hotkeys.py        GetAsyncKeyState-polled global hotkeys (work in-game too)
 loltrans/region_picker.py  drag-to-select ROI (auto-activates the LoL game window)
-loltrans/app.py            threads, queues, retries, hotkey wiring
+loltrans/app.py            threads, queues, retries, UI action queue
 tests/                     unittest (all offline mocks)
 ```
 

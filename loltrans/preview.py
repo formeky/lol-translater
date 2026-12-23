@@ -3,11 +3,9 @@ from __future__ import annotations
 
 import logging
 import os
-import queue
 
 from .capture import screen_size
 from .config import load_config
-from .hotkeys import HotkeyManager
 from .overlay import OverlayWindow
 
 log = logging.getLogger('loltrans.preview')
@@ -44,7 +42,7 @@ def sample_frames() -> list[list[dict]]:
 
 def run_preview(config_path: str, seconds: float = 0.0, font_size: int | None = None,
                 max_lines: int | None = None) -> int:
-    '''Show the real OverlayWindow with canned entries; hotkeys still work.'''
+    '''Show the real OverlayWindow with canned entries; a small Tk window closes it.'''
 
     def load_overlay():
         '''Load config and apply optional CLI font-size/max-lines overrides for preview.'''
@@ -71,8 +69,12 @@ def run_preview(config_path: str, seconds: float = 0.0, font_size: int | None = 
     ov['y'] = y
 
     import tkinter as tk
+    from tkinter import ttk
     root = tk.Tk()
-    overlay = OverlayWindow(root, ov, '悬浮窗预览（示例数据）', (x, y))
+    root.title('LoL 悬浮窗预览')
+    root.geometry('380x64+30+30')
+    root.resizable(False, False)
+    overlay = OverlayWindow(root, ov, '悬浮窗预览（示例数据）', (x, y), withdraw_root=False)
     frames = sample_frames()
     state = {'i': 0, 'closed': False, 'max_lines': max(1, int(ov.get('max_lines', 6)))}
     try:
@@ -105,13 +107,8 @@ def run_preview(config_path: str, seconds: float = 0.0, font_size: int | None = 
         root.after(2500, step)
 
     def close() -> None:
-        '''Stop hotkeys, close the overlay and destroy the Tk root.'''
+        '''Close the overlay and destroy the Tk root.'''
         state['closed'] = True
-        try:
-            if hotkeys is not None:
-                hotkeys.stop()
-        except Exception:
-            pass
         try:
             overlay.close()
         except Exception:
@@ -121,44 +118,25 @@ def run_preview(config_path: str, seconds: float = 0.0, font_size: int | None = 
         except Exception:
             pass
 
-    hk_cfg = cfg.get('hotkeys') or {}
-    hk_actions = {k: v for k, v in hk_cfg.items() if k in ('toggle_overlay', 'quit')}
-    actions: queue.Queue = queue.Queue()
-    hotkeys = HotkeyManager(hk_actions, actions.put) if hk_actions else None
-    if hotkeys:
-        hotkeys.start()
-
-    def poll_actions() -> None:
-        '''Tk timer: process queued toggle/quit hotkey actions.'''
-        try:
-            while True:
-                act = actions.get_nowait()
-                if act == 'toggle_overlay':
-                    overlay.toggle()
-                elif act == 'quit':
-                    close()
-                    return
-        except queue.Empty:
-            pass
-        if not state['closed']:
-            root.after(100, poll_actions)
+    # This small Tk window is the only close control (no global hotkeys).
+    bar = ttk.Frame(root, padding=8)
+    bar.pack(fill='both', expand=True)
+    ttk.Label(bar, text='悬浮窗预览中（示例数据）').pack(side='left')
+    ttk.Button(bar, text='关闭预览', command=close).pack(side='right')
+    root.bind('<Escape>', lambda _e: close())
+    root.protocol('WM_DELETE_WINDOW', close)
 
     print('悬浮窗预览：只用 overlay 配置显示示例数据，不截屏、不调用任何 API。')
     print(f'当前样式: font_size={overlay.font_size} background_opacity={overlay.bg_opacity:g} '
           f'text_opacity={overlay.text_opacity:g} max_lines={state["max_lines"]}')
     print('改 config.json 的 overlay.font_size / *opacity / max_lines 并保存，最多 2.5 秒会自动重载；'
           '也可以用 --font-size 24 / --max-lines 2 临时覆盖。')
-    toggle_hk = hk_actions.get('toggle_overlay', '')
-    quit_hk = hk_actions.get('quit', '')
-    print(f'热键沿用 config.hotkeys：{toggle_hk or "(未配置)"} 显隐｜{quit_hk or "(未配置)"} 退出')
+    print('关闭：点预览小窗里的「关闭预览」或按 Esc。')
     if seconds and seconds > 0:
         print(f'将在 {seconds:g} 秒后自动关闭。')
         root.after(int(seconds * 1000), close)
-    else:
-        print('也可以在终端按 Ctrl+C 结束。')
 
     root.after(50, step)
-    root.after(100, poll_actions)
     try:
         root.mainloop()
     except KeyboardInterrupt:

@@ -42,8 +42,8 @@ class ControlPanel:
         self.config_path = str(config_path)
         self.root = tk.Tk()
         self.root.title('LoL 聊天翻译')
-        self.root.geometry('600x560')
-        self.root.minsize(520, 420)
+        self.root.geometry('720x760')
+        self.root.minsize(620, 480)
         self._state = 'idle'               # idle | starting | running | stopping
         self._app: Application | None = None
         self._stopping = False
@@ -75,7 +75,7 @@ class ControlPanel:
                 pass
 
     def _build_ui(self) -> None:
-        '''Create the title, status, config summary, buttons, log pane and hotkey hint.'''
+        '''Create the title, status, config summary, buttons and log pane.'''
         style = ttk.Style(self.root)
         try:
             if 'vista' in style.theme_names():
@@ -113,7 +113,7 @@ class ControlPanel:
         btns.pack(fill='x', pady=(0, 6))
         self.start_btn = ttk.Button(btns, text='启动', command=self._on_start, width=9)
         self.stop_btn = ttk.Button(btns, text='停止', command=self._on_stop, width=9)
-        self.move_btn = ttk.Button(btns, text='移动悬浮窗', command=self._on_move_overlay)
+        self.move_btn = ttk.Button(btns, text='解锁移动', command=self._on_move_overlay)
         self.reset_btn = ttk.Button(btns, text='复位悬浮窗', command=self._on_reset_overlay)
         self.start_btn.pack(side='left', padx=(0, 6))
         self.stop_btn.pack(side='left', padx=(0, 6))
@@ -122,8 +122,12 @@ class ControlPanel:
 
         btns2 = ttk.Frame(outer)
         btns2.pack(fill='x', pady=(0, 10))
+        self.toggle_btn = ttk.Button(btns2, text='显示/隐藏悬浮窗', command=self._on_toggle_overlay)
+        self.new_session_btn = ttk.Button(btns2, text='新会话', command=self._on_new_session)
         self.pick_btn = ttk.Button(btns2, text='框选聊天区域', command=self._on_pick)
         self.open_btn = ttk.Button(btns2, text='打开 config.json', command=self._on_open_config)
+        self.toggle_btn.pack(side='left', padx=(0, 6))
+        self.new_session_btn.pack(side='left', padx=(0, 6))
         self.pick_btn.pack(side='left', padx=(0, 6))
         self.open_btn.pack(side='left')
 
@@ -140,8 +144,8 @@ class ControlPanel:
         self.log_text.pack(side='left', fill='both', expand=True)
         scroll.pack(side='right', fill='y')
 
-        ttk.Label(outer, text='热键（运行中有效）：Ctrl+Alt+H 显隐 · Ctrl+Alt+N 新会话 · Ctrl+Alt+G 移动悬浮窗 · Ctrl+Alt+Q 停止',
-                  style='LolHint.TLabel').pack(anchor='w', pady=(8, 0))
+        ttk.Label(outer, text='位置：点「解锁移动」→ 拖动悬浮窗 → 松开自动锁定（右键取消）。不使用全局热键。',
+                  style='LolHint.TLabel', wraplength=660, justify='left').pack(anchor='w', pady=(8, 0))
 
     # -- state ----------------------------------------------------------
     def _set_state(self, state: str) -> None:
@@ -158,6 +162,8 @@ class ControlPanel:
         st(self.stop_btn, state == 'running')
         st(self.pick_btn, state == 'idle')
         st(self.move_btn, state == 'running')
+        st(self.toggle_btn, state == 'running')
+        st(self.new_session_btn, state == 'running')
         st(self.reset_btn, state in ('idle', 'running'))
 
     def _refresh_config_summary(self) -> None:
@@ -202,7 +208,7 @@ class ControlPanel:
             problems = missing_requirements(cfg)
             if problems:
                 raise ConfigError('配置不完整：\n  - ' + '\n  - '.join(problems))
-            app = Application(cfg, config_path=self.config_path, on_quit=self._request_stop)
+            app = Application(cfg, config_path=self.config_path)
         except Exception as exc:
             self._set_state('idle')
             log.error('启动失败: %s', exc)
@@ -228,14 +234,14 @@ class ControlPanel:
 
         self._app = app
         self._set_state('running')
-        log.info('翻译服务已启动。Ctrl+Alt+Q 可停止。')
+        log.info('翻译服务已启动。用「停止」按钮停止。')
 
     def _on_stop(self) -> None:
         '''Stop button: request an asynchronous shutdown so the Tk loop stays responsive.'''
         self._request_stop()
 
     def _request_stop(self) -> None:
-        '''Called by the 停止 button or the Ctrl+Alt+Q hotkey; quick part runs on the Tk thread.'''
+        '''Called by the 停止 button or window close; quick part runs on the Tk thread.'''
         if self._app is None or self._stopping or self._state != 'running':
             return
         self._stopping = True
@@ -278,6 +284,18 @@ class ControlPanel:
                 self._close_after_stop = False
                 self._finish_close()
                 return
+
+    def _on_toggle_overlay(self) -> None:
+        '''Show/hide the overlay through the UI action queue (no global hotkey).'''
+        if self._app is None or self._state != 'running':
+            return
+        self._app.action_queue.put('toggle_overlay')
+
+    def _on_new_session(self) -> None:
+        '''Reset the current match session through the UI action queue.'''
+        if self._app is None or self._state != 'running':
+            return
+        self._app.action_queue.put('reset_session')
 
     def _on_pick(self) -> None:
         '''Open the existing drag picker as a Toplevel (same Tk event loop), then save the ROI.'''
