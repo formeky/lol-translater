@@ -154,8 +154,12 @@ def _draw_runs(draw: ImageDraw.ImageDraw, x: float, baseline: float, text: str,
 
 def render_frame(entries: list[dict], error: str | None, mode_label: str,
                  width: int, height: int, font_size: int = 12,
-                 background_opacity: float = 0.55, text_opacity: float = 1.0) -> Image.Image:
-    '''Return a straight-alpha RGBA frame (width x height).'''
+                 background_opacity: float = 0.55, text_opacity: float = 1.0,
+                 moving: bool = False) -> Image.Image:
+    '''Return a straight-alpha RGBA frame (width x height).
+
+    moving=True draws the move-mode hint in the header plus an accent border.
+    '''
     w = max(80, int(width))
     h = max(40, int(height))
     fs = max(8, int(font_size))
@@ -171,14 +175,17 @@ def render_frame(entries: list[dict], error: str | None, mode_label: str,
     left = PAD_X
     max_w = w - PAD_X * 2
     header_size = max(8, fs - 1)
-    head = f'LoL 翻译 · {mode_label}'
-    if error:
-        head += '  ⚠ ' + str(error).replace('\n', ' ')[:90]
+    if moving:
+        head = '拖动移动 · 松开保存 · 右键/Esc 取消'
+    else:
+        head = f'LoL 翻译 · {mode_label}'
+        if error:
+            head += '  ⚠ ' + str(error).replace('\n', ' ')[:90]
     head = _truncate_to_width(head, header_size, True, max_w)
     h_asc, h_desc = _line_metrics(head, header_size, True)
     y = PAD_TOP
     _draw_runs(draw, left, y + h_asc, head, header_size, True,
-               (*(ERROR_RGB if error else ACCENT_RGB), tx_a))
+               (*((ACCENT_RGB if (moving or not error) else ERROR_RGB)), tx_a))
     header_bottom = y + h_asc + h_desc
     if tx_a > 0:
         draw.line((left, header_bottom + 3, w - PAD_X, header_bottom + 3),
@@ -225,13 +232,17 @@ def render_frame(entries: list[dict], error: str | None, mode_label: str,
                 y += a + d + LINE_GAP
             y += BLOCK_GAP
     elif tx_a:
-        hint_lines = ['等待聊天…', 'Ctrl+Alt+Q 退出 · Ctrl+Alt+H 显隐']
+        hint_lines = ['等待聊天…', 'Ctrl+Alt+H 显隐 · Ctrl+Alt+G 移动 · Ctrl+Alt+Q 停止']
         hy = content_top + 4
         for i, line in enumerate(hint_lines):
             size = zh_size if i == 0 else max(8, fs - 2)
             a, d = _line_metrics(line, size, False)
             _draw_runs(draw, left, hy + a, line, size, False, (*MUTED_RGB, tx_a))
             hy += a + d + 4
+
+    if moving:
+        draw.rounded_rectangle((1, 1, w - 2, h - 2), radius=min(CORNER_RADIUS, h // 4),
+                               outline=(*ACCENT_RGB, 255), width=2)
 
     return Image.alpha_composite(bg, layer)
 

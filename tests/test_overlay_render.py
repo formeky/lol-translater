@@ -42,6 +42,13 @@ class OverlayRenderTests(unittest.TestCase):
         self.assertLess(raw[1], raw[2])   # green < red channel
         self.assertLessEqual(raw[2], 51)
 
+    def test_moving_frame_adds_accent_border_and_hint(self):
+        normal = render_frame([], None, 'mode', 520, 300, 12, 0.55, 1.0)
+        moving = render_frame([], None, 'mode', 520, 300, 12, 0.55, 1.0, moving=True)
+        self.assertEqual(moving.size, (520, 300))
+        self.assertNotEqual(normal.tobytes(), moving.tobytes())
+        self.assertEqual(moving.getpixel((2, 150))[3], 255)  # accent border is opaque
+
     def test_render_handles_error_and_all_entry_states(self):
         entries = [
             {'raw': '[Team] A: 미드 미아', 'translation': '中 MISS', 'status': 'done', 'note': ''},

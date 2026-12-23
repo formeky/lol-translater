@@ -110,13 +110,20 @@ class ControlPanel:
             ttk.Label(info, textvariable=var).grid(row=row, column=1, sticky='w', pady=1)
 
         btns = ttk.Frame(outer)
-        btns.pack(fill='x', pady=(0, 10))
+        btns.pack(fill='x', pady=(0, 6))
         self.start_btn = ttk.Button(btns, text='启动', command=self._on_start, width=9)
         self.stop_btn = ttk.Button(btns, text='停止', command=self._on_stop, width=9)
-        self.pick_btn = ttk.Button(btns, text='框选聊天区域', command=self._on_pick)
-        self.open_btn = ttk.Button(btns, text='打开 config.json', command=self._on_open_config)
+        self.move_btn = ttk.Button(btns, text='移动悬浮窗', command=self._on_move_overlay)
+        self.reset_btn = ttk.Button(btns, text='复位悬浮窗', command=self._on_reset_overlay)
         self.start_btn.pack(side='left', padx=(0, 6))
         self.stop_btn.pack(side='left', padx=(0, 6))
+        self.move_btn.pack(side='left', padx=(0, 6))
+        self.reset_btn.pack(side='left')
+
+        btns2 = ttk.Frame(outer)
+        btns2.pack(fill='x', pady=(0, 10))
+        self.pick_btn = ttk.Button(btns2, text='框选聊天区域', command=self._on_pick)
+        self.open_btn = ttk.Button(btns2, text='打开 config.json', command=self._on_open_config)
         self.pick_btn.pack(side='left', padx=(0, 6))
         self.open_btn.pack(side='left')
 
@@ -133,7 +140,7 @@ class ControlPanel:
         self.log_text.pack(side='left', fill='both', expand=True)
         scroll.pack(side='right', fill='y')
 
-        ttk.Label(outer, text='热键（运行中有效）：Ctrl+Alt+H 显隐 · Ctrl+Alt+N 新会话 · Ctrl+Alt+Q 停止',
+        ttk.Label(outer, text='热键（运行中有效）：Ctrl+Alt+H 显隐 · Ctrl+Alt+N 新会话 · Ctrl+Alt+G 移动悬浮窗 · Ctrl+Alt+Q 停止',
                   style='LolHint.TLabel').pack(anchor='w', pady=(8, 0))
 
     # -- state ----------------------------------------------------------
@@ -150,6 +157,8 @@ class ControlPanel:
         st(self.start_btn, state == 'idle')
         st(self.stop_btn, state == 'running')
         st(self.pick_btn, state == 'idle')
+        st(self.move_btn, state == 'running')
+        st(self.reset_btn, state in ('idle', 'running'))
 
     def _refresh_config_summary(self) -> None:
         '''Show the current mode and ROI from the config file (without changing them).'''
@@ -297,6 +306,27 @@ class ControlPanel:
             self._refresh_config_summary()
         else:
             log.info('已取消框选，region 未修改。')
+
+    def _on_move_overlay(self) -> None:
+        '''Ask the running Application to enter (or cancel) the overlay's drag-to-move mode.'''
+        if self._app is None or self._state != 'running':
+            return
+        self._app.action_queue.put('move_overlay')
+
+    def _on_reset_overlay(self) -> None:
+        '''Reset overlay.x/y to null (auto: right of chat) and move immediately when running.'''
+        if self._app is not None and self._state == 'running':
+            res = self._app.reset_overlay_position()
+            if res is not None:
+                log.info('已复位悬浮窗到默认位置: x=%d y=%d', res[0], res[1])
+            return
+        try:
+            update_config_file(self.config_path, {'overlay': {'x': None, 'y': None}})
+        except Exception as exc:
+            log.exception('清除 overlay.x/y 失败: %s', exc)
+            self._show_error('复位失败', str(exc))
+            return
+        log.info('已清除保存的悬浮窗位置；下次启动会回到聊天框右侧的默认位置。')
 
     def _on_open_config(self) -> None:
         '''Open config.json in the system editor (creating it from defaults if missing).'''

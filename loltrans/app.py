@@ -200,7 +200,7 @@ class Application:
             self.root.after(100, self._drain_ui)
 
     def _watch_style(self) -> None:
-        '''Hot-reload overlay font size / opacities when config.json is saved.'''
+        '''Hot-reload overlay style, max_lines and x/y when config.json is saved.'''
         if self.stop_event.is_set():
             return
         if self.config_path:
@@ -223,6 +223,17 @@ class Application:
                     if style_changed:
                         log.info('样式已重载: font_size=%s background_opacity=%s text_opacity=%s',
                                  self.overlay.font_size, self.overlay.bg_opacity, self.overlay.text_opacity)
+                    if self.overlay is not None:
+                        nx, ny = ov2.get('x'), ov2.get('y')
+                        if nx is None or ny is None:
+                            tx, ty = self._default_overlay_pos(self.overlay.w, self.overlay.h)
+                        else:
+                            tx, ty = int(nx), int(ny)
+                        if (tx, ty) != (self.overlay.x, self.overlay.y):
+                            if self.overlay.move_mode:
+                                self.overlay.cancel_move_mode()
+                            fx, fy = self.overlay.move_to(tx, ty)
+                            log.info('悬浮窗位置已重载: x=%s y=%s', fx, fy)
                     self._config_mtime = m
             except Exception as exc:
                 log.warning('读取 config 失败，稍后重试: %s', exc)
@@ -232,10 +243,62 @@ class Application:
             except Exception:
                 pass
 
+    def _on_overlay_moved(self, x: int, y: int) -> None:
+        '''Called by OverlayWindow after a drag is committed; persist overlay.x/y.'''
+        ov = self.cfg.setdefault('overlay', {})
+        ov['x'] = int(x)
+        ov['y'] = int(y)
+        if not self.config_path:
+            log.info('悬浮窗已移动: x=%d y=%d', x, y)
+            return
+        try:
+            from .config import update_config_file
+            update_config_file(self.config_path, {'overlay': {'x': int(x), 'y': int(y)}})
+            log.info('悬浮窗已移动并保存: x=%d y=%d', x, y)
+        except Exception:
+            log.exception('保存 overlay.x/y 失败')
+
+    def toggle_move_overlay(self) -> None:
+        '''Hotkey/button handler: enter move mode, or cancel it if already active.'''
+        ov = self.overlay
+        if ov is None:
+            return
+        if ov.move_mode:
+            ov.cancel_move_mode()
+            log.info('已取消移动悬浮窗。')
+            return
+        if not ov.visible:
+            ov.toggle()
+        if ov.start_move_mode():
+            log.info('移动模式：拖动悬浮窗，松开保存；右键/Esc/再按热键取消。')
+
+    def reset_overlay_position(self) -> tuple[int, int] | None:
+        '''Reset overlay.x/y to null (auto: right of chat box) and move immediately if running.'''
+        if self.config_path:
+            try:
+                from .config import update_config_file
+                update_config_file(self.config_path, {'overlay': {'x': None, 'y': None}})
+            except Exception:
+                log.exception('清除 overlay.x/y 失败')
+                return None
+        ov = self.cfg.setdefault('overlay', {})
+        ov['x'] = None
+        ov['y'] = None
+        if self.overlay is None:
+            return None
+        if self.overlay.move_mode:
+            self.overlay.cancel_move_mode()
+        x, y = self._default_overlay_pos(self.overlay.w, self.overlay.h)
+        self.overlay.move_to(x, y)
+        log.info('悬浮窗位置已复位: x=%d y=%d', x, y)
+        return x, y
+
     def _handle_action(self, action: str) -> None:
-        '''Handle a hotkey action name: toggle overlay, reset session, or quit.'''
+        '''Handle a hotkey action name: toggle overlay/move mode, reset session, or quit.'''
         if action == 'toggle_overlay' and self.overlay is not None:
             self.overlay.toggle()
+        elif action == 'move_overlay':
+            self.toggle_move_overlay()
         elif action == 'reset_session':
             self.session.reset()
             self._push_ui()
@@ -300,11 +363,12 @@ class Application:
             self.overlay = OverlayWindow(self.root, ov, MODE_LABELS.get(self.mode, self.mode),
                                          self._default_overlay_pos(w, h),
                                          withdraw_root=withdraw_root)
+            self.overlay.on_moved = self._on_overlay_moved
             if not ov.get('enabled', True):
                 self.overlay.toggle()
             self.overlay.render([], None)
             log.info('LoL Translator started. mode=%s hotkeys=%s', self.mode, self.cfg.get('hotkeys'))
-            log.info('区域: %s。Ctrl+Alt+H 显示/隐藏，Ctrl+Alt+N 新会话，Ctrl+Alt+Q 停止/退出。', self.region)
+            log.info('区域: %s。Ctrl+Alt+H 显隐，Ctrl+Alt+N 新会话，Ctrl+Alt+G 移动悬浮窗，Ctrl+Alt+Q 停止/退出。', self.region)
 
             for target, name in ((self._capture_loop, 'capture'), (self._worker_loop, 'worker')):
                 th = threading.Thread(target=target, name=name, daemon=True)

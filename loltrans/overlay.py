@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import threading
 from ctypes import wintypes
 
 from .overlay_render import premultiplied_bgra, render_frame
@@ -25,6 +26,21 @@ SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
 WM_NCHITTEST = 0x0084
 WM_ERASEBKGND = 0x0014
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+WM_RBUTTONDOWN = 0x0204
+WM_KEYDOWN = 0x0100
+VK_ESCAPE = 0x1B
+WM_APP_MOVE_ESC = 0x8000 + 17
+GWL_EXSTYLE = -20
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
 HTTRANSPARENT = -1
 HTCLIENT = 1
 AC_SRC_OVER = 0
@@ -118,6 +134,21 @@ def _init_api() -> None:
     g.DeleteDC.restype = wintypes.BOOL
     k.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
     k.GetModuleHandleW.restype = wintypes.HMODULE
+    u.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    u.SetWindowLongW.restype = ctypes.c_long
+    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    u.SetWindowPos.restype = wintypes.BOOL
+    u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    u.GetCursorPos.restype = wintypes.BOOL
+    u.SetCapture.argtypes = [wintypes.HWND]
+    u.SetCapture.restype = wintypes.HWND
+    u.ReleaseCapture.restype = wintypes.BOOL
+    u.GetForegroundWindow.restype = wintypes.HWND
+    u.SetForegroundWindow.argtypes = [wintypes.HWND]
+    u.SetForegroundWindow.restype = wintypes.BOOL
+    u.SetFocus.argtypes = [wintypes.HWND]
+    u.SetFocus.restype = wintypes.HWND
     _API_READY = True
 
 
@@ -128,6 +159,22 @@ def _clamp01(v, default: float) -> float:
     except Exception:
         return default
     return max(0.0, min(1.0, f))
+
+
+def _clamp_overlay_pos(x: int, y: int, w: int, h: int) -> tuple[int, int]:
+    '''Keep the overlay inside the virtual desktop (all monitors), even after resolution changes.'''
+    u = ctypes.windll.user32
+    left = int(u.GetSystemMetrics(SM_XVIRTUALSCREEN))
+    top = int(u.GetSystemMetrics(SM_YVIRTUALSCREEN))
+    width = int(u.GetSystemMetrics(SM_CXVIRTUALSCREEN))
+    height = int(u.GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    if width <= 0 or height <= 0:  # fallback to the primary screen
+        left = top = 0
+        width = int(u.GetSystemMetrics(0)) or 1920
+        height = int(u.GetSystemMetrics(1)) or 1080
+    max_x = max(left, left + width - int(w))
+    max_y = max(top, top + height - int(h))
+    return max(left, min(int(x), max_x)), max(top, min(int(y), max_y))
 
 
 class OverlayWindow:
@@ -150,6 +197,7 @@ class OverlayWindow:
         y = overlay_cfg.get('y')
         self.x = int(default_pos[0] if x is None else x)
         self.y = int(default_pos[1] if y is None else y)
+        self.x, self.y = _clamp_overlay_pos(self.x, self.y, self.w, self.h)
         self.font_size = int(overlay_cfg.get('font_size', 12))
         # New split settings; old `opacity` is honoured as background fallback.
         self.bg_opacity = _clamp01(overlay_cfg.get('background_opacity',
@@ -170,6 +218,15 @@ class OverlayWindow:
         self._hinstance = 0
         self._class_name = f'LolTransOverlay_{os.getpid()}_{id(self) & 0xffffff:x}'
         self._wndproc_cb = None
+        self._move_mode = False
+        self._dragging = False
+        self._esc_stop: threading.Event | None = None
+        self._esc_thread: threading.Thread | None = None
+        self._drag_offset = (0, 0)
+        self._move_origin = (self.x, self.y)
+        self._move_prev_foreground = 0
+        self._base_exstyle = 0
+        self.on_moved = None  # optional callback(x, y) after a drag is committed
 
         if root is not None and withdraw_root:
             try:
@@ -200,6 +257,7 @@ class OverlayWindow:
         ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
         if self.click_through:
             ex |= WS_EX_TRANSPARENT
+        self._base_exstyle = ex
         self._hwnd = u.CreateWindowExW(ex, self._class_name, 'LoL Translator', WS_POPUP,
                                        self.x, self.y, self.w, self.h,
                                        None, None, self._hinstance, None)
@@ -227,18 +285,182 @@ class OverlayWindow:
         if self._hwnd:
             u.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
 
+    # -- move mode -----------------------------------------------------
+    @property
+    def move_mode(self) -> bool:
+        '''True while the overlay is in interactive drag-to-move mode.'''
+        return self._move_mode
+
+    def _apply_move_exstyle(self, moving: bool) -> None:
+        '''Clear click-through/no-activate in move mode so mouse drags and Esc reach the window.'''
+        if not self._hwnd:
+            return
+        ex = self._base_exstyle
+        if moving:
+            ex &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+        try:
+            ctypes.windll.user32.SetWindowLongW(self._hwnd, GWL_EXSTYLE, ex)
+        except Exception:
+            log.exception('设置移动模式窗口样式失败')
+
+    def start_move_mode(self) -> bool:
+        '''Enter move mode: show the hint border, accept drags; returns False if unavailable.'''
+        if self._closed or not self._hwnd or self._move_mode:
+            return False
+        u = ctypes.windll.user32
+        if not self.visible:
+            u.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
+            self.visible = True
+        self._move_origin = (self.x, self.y)
+        try:
+            self._move_prev_foreground = int(u.GetForegroundWindow() or 0)
+        except Exception:
+            self._move_prev_foreground = 0
+        self._move_mode = True
+        self._dragging = False
+        self._apply_move_exstyle(True)
+        self._start_esc_poll()
+        self._draw()
+        return True
+
+    def _start_esc_poll(self) -> None:
+        '''Poll Esc with GetAsyncKeyState in a tiny thread (RegisterHotKey is swallowed by LoL).'''
+        self._stop_esc_poll()
+        stop = threading.Event()
+        self._esc_stop = stop
+        hwnd = self._hwnd
+
+        def poll() -> None:
+            u = ctypes.windll.user32
+            while not stop.wait(0.025):
+                if not self._move_mode:
+                    break
+                if u.GetAsyncKeyState(VK_ESCAPE) & 0x8000:
+                    try:
+                        u.PostMessageW(hwnd, WM_APP_MOVE_ESC, 0, 0)
+                    except Exception:
+                        pass
+                    break
+
+        self._esc_thread = threading.Thread(target=poll, name='overlay-esc', daemon=True)
+        self._esc_thread.start()
+
+    def _stop_esc_poll(self) -> None:
+        '''Stop the move-mode Esc poller (safe to call from the Tk thread or a callback).'''
+        stop = self._esc_stop
+        self._esc_stop = None
+        if stop is not None:
+            stop.set()
+        th = self._esc_thread
+        self._esc_thread = None
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=0.3)
+
+    def cancel_move_mode(self) -> None:
+        '''Leave move mode and restore the position from before the drag started.'''
+        if not self._move_mode:
+            return
+        self._dragging = False
+        try:
+            ctypes.windll.user32.ReleaseCapture()
+        except Exception:
+            pass
+        ox, oy = self._move_origin
+        if (self.x, self.y) != (ox, oy):
+            self._move_window_to(ox, oy)
+        self._end_move_mode()
+
+    def _end_move_mode(self) -> None:
+        '''Restore normal styles/focus/redraw after move mode ends.'''
+        self._move_mode = False
+        self._dragging = False
+        self._stop_esc_poll()
+        self._apply_move_exstyle(False)
+        try:
+            self._draw()
+        except Exception:
+            log.exception('重绘悬浮窗失败')
+        try:
+            u = ctypes.windll.user32
+            if self._move_prev_foreground and u.GetForegroundWindow() == self._hwnd:
+                if u.IsWindow(self._move_prev_foreground):
+                    u.SetForegroundWindow(self._move_prev_foreground)
+        except Exception:
+            pass
+        self._move_prev_foreground = 0
+
+    def _finish_drag(self) -> None:
+        '''Mouse released: keep the new position, exit move mode, notify the owner.'''
+        self._dragging = False
+        try:
+            ctypes.windll.user32.ReleaseCapture()
+        except Exception:
+            pass
+        x, y = self.x, self.y
+        self._end_move_mode()
+        cb = self.on_moved
+        if cb is not None:
+            try:
+                cb(x, y)
+            except Exception:
+                log.exception('on_moved callback failed')
+
+    def _move_window_to(self, x: int, y: int) -> tuple[int, int]:
+        '''Move the layered window (clamped to the virtual desktop) and update self.x/y.'''
+        nx, ny = _clamp_overlay_pos(x, y, self.w, self.h)
+        if self._hwnd:
+            ctypes.windll.user32.SetWindowPos(self._hwnd, None, nx, ny, 0, 0,
+                                              SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
+        self.x, self.y = nx, ny
+        return nx, ny
+
+    def move_to(self, x: int, y: int) -> tuple[int, int]:
+        '''Move programmatically (config hot-reload / Reset position); returns the clamped x, y.'''
+        if self._closed or not self._hwnd:
+            return self.x, self.y
+        return self._move_window_to(int(x), int(y))
+
     def _wndproc(self, hwnd, msg, wparam, lparam):
-        '''Window procedure for the overlay window; Win32 requires this callback.'''
+        '''Window procedure: hit-testing, plus drag/right-click/Esc handling in move mode.'''
         if msg == WM_NCHITTEST:
-            return HTTRANSPARENT if self.click_through else HTCLIENT
+            return HTCLIENT if (self._move_mode or not self.click_through) else HTTRANSPARENT
         if msg == WM_ERASEBKGND:
             return 1
+        if self._move_mode:
+            try:
+                if msg == WM_APP_MOVE_ESC:
+                    self.cancel_move_mode()
+                    return 0
+                if msg == WM_LBUTTONDOWN and not self._dragging:
+                    pt = wintypes.POINT()
+                    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+                    self._drag_offset = (int(pt.x) - self.x, int(pt.y) - self.y)
+                    self._dragging = True
+                    ctypes.windll.user32.SetCapture(hwnd)
+                    return 0
+                if msg == WM_MOUSEMOVE and self._dragging:
+                    pt = wintypes.POINT()
+                    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+                    self._move_window_to(int(pt.x) - self._drag_offset[0],
+                                         int(pt.y) - self._drag_offset[1])
+                    return 0
+                if msg == WM_LBUTTONUP and self._dragging:
+                    self._finish_drag()
+                    return 0
+                if msg == WM_RBUTTONDOWN:
+                    self.cancel_move_mode()
+                    return 0
+                if msg == WM_KEYDOWN and int(wparam) == VK_ESCAPE:
+                    self.cancel_move_mode()
+                    return 0
+            except Exception:
+                log.exception('悬浮窗移动模式消息处理失败')
         return ctypes.windll.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     @staticmethod
-    def _signature(entries: list[dict], error: str | None):
-        '''Content cache key derived from entries and the current error text.'''
-        return ((error or '')[:200],
+    def _signature(entries: list[dict], error: str | None, moving: bool = False):
+        '''Content cache key derived from entries, the current error text and move-mode state.'''
+        return (bool(moving), (error or '')[:200],
                 tuple((e.get('raw', ''), e.get('translation', ''), e.get('status', ''),
                        e.get('note', '')) for e in (entries or [])))
 
@@ -248,7 +470,7 @@ class OverlayWindow:
             return
         self._latest_entries = entries or []
         self._latest_error = error
-        sig = self._signature(self._latest_entries, error)
+        sig = self._signature(self._latest_entries, error, self._move_mode)
         if sig == self._last_sig:
             return
         if not self.visible:
@@ -261,9 +483,10 @@ class OverlayWindow:
         if self._closed or not self._hwnd:
             return
         if sig is None:
-            sig = self._signature(self._latest_entries, self._latest_error)
+            sig = self._signature(self._latest_entries, self._latest_error, self._move_mode)
         frame = render_frame(self._latest_entries, self._latest_error, self.mode_label,
-                             self.w, self.h, self.font_size, self.bg_opacity, self.text_opacity)
+                             self.w, self.h, self.font_size, self.bg_opacity, self.text_opacity,
+                             moving=self._move_mode)
         raw = premultiplied_bgra(frame)
         expected = self.w * self.h * 4
         if len(raw) != expected:
@@ -290,6 +513,8 @@ class OverlayWindow:
         '''Show or hide the overlay in response to the hotkey.'''
         if self._closed or not self._hwnd:
             return
+        if self._move_mode:
+            self.cancel_move_mode()
         u = ctypes.windll.user32
         if self.visible:
             u.ShowWindow(self._hwnd, SW_HIDE)
@@ -319,6 +544,14 @@ class OverlayWindow:
         '''Release GDI and window resources and unregister the window class.'''
         if self._closed:
             return
+        if self._move_mode:
+            self._move_mode = False
+            self._dragging = False
+            try:
+                ctypes.windll.user32.ReleaseCapture()
+            except Exception:
+                pass
+        self._stop_esc_poll()
         self._closed = True
         u = ctypes.windll.user32
         g = ctypes.windll.gdi32

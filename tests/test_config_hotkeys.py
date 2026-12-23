@@ -23,6 +23,11 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(cfg['vlm']['api_key'], 'env-key')
             self.assertEqual(cfg['llm']['model'], DEFAULT_CONFIG['llm']['model'])
 
+    def test_default_hotkeys_include_move_overlay(self):
+        self.assertEqual(DEFAULT_CONFIG['hotkeys']['move_overlay'], 'ctrl+alt+g')
+        self.assertEqual(parse_hotkey(DEFAULT_CONFIG['hotkeys']['move_overlay']),
+                         (MOD_CONTROL | MOD_ALT, ord('G')))
+
     def test_missing_requirements_mentions_region_and_keys(self):
         probs = missing_requirements(DEFAULT_CONFIG)
         joined = ' '.join(probs)

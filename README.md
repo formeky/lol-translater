@@ -44,19 +44,23 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # 百度 OCR 的 Secret Key（SK）
 | --- | --- |
 | `Ctrl+Alt+H` | 显示 / 隐藏悬浮窗 |
 | `Ctrl+Alt+N` | 手动开始新会话（清空本局去重与上下文） |
+| `Ctrl+Alt+G` | 进入悬浮窗拖拽移动模式（再按一次取消） |
 | `Ctrl+Alt+Q` | 退出（控制面板里是停止翻译，面板保留） |
+
+> 热键用 `GetAsyncKeyState` 轮询（25ms）检测，没有键盘 hook；LoL 占前台时 `RegisterHotKey` 收不到，所以换成轮询，游戏里也能用。
 
 ### 可视化控制面板
 
 不想敲命令行：直接双击仓库根目录的 `start_gui.bat`（用 `pythonw` 启动，不弹黑框）；或运行 `python run.py gui`。
 
-面板显示状态（未启动 / 启动中 / 运行中 / 停止中）、当前模式、聊天区域、配置文件路径，还有「启动」「停止」「框选聊天区域」「打开 config.json」按钮和一个日志区（保留最近 500 行）。
+面板显示状态（未启动 / 启动中 / 运行中 / 停止中）、当前模式、聊天区域、配置文件路径，还有「启动」「停止」「移动悬浮窗」「复位悬浮窗」「框选聊天区域」「打开 config.json」按钮和一个日志区（保留最近 500 行）。
 
 - 点「启动」：先校验配置，再自动把对局窗口切回前台并启动截屏/识别线程和悬浮窗（找不到对局窗口只警告，仍会启动）。悬浮窗和面板共用同一个 Tk root；每次「启动」都是新会话（去重和上下文清空）。
 - 点「停止」或按 `Ctrl+Alt+Q`：只停翻译服务和热键，控制面板保留，可以再次启动。
 - 关面板窗口时如果服务在运行，会先确认「停止并退出？」。
 - 「框选聊天区域」直接复用全屏选择器（Toplevel，同一 Tk 事件循环），选完写回 `config.json`，不用退出面板。
-- `Ctrl+Alt+H` / `Ctrl+Alt+N` 不变；命令行 `python run.py` 的启动/退出方式也不变。
+- **移动悬浮窗**：运行中按 `Ctrl+Alt+G` 或点「移动悬浮窗」进入拖拽模式（临时取消点击穿透，标题变成拖动提示并加高亮边框）；拖到位置松开就把 `overlay.x/y` 写回 `config.json`，立刻恢复点击穿透；拖之前按 `Esc` / 右键 / 再按一次 `Ctrl+Alt+G` 会回到原位。「复位悬浮窗」把 x/y 设成 null（回到聊天框右侧），运行中会立即移动。改 `config.json` 的 `overlay.x/y` 也会热重载。
+- 其他热键和命令行 `python run.py` 的启动/退出方式不变。
 
 其他调试命令：
 
@@ -92,8 +96,8 @@ $env:BAIDU_OCR_SECRET_KEY = "..."         # 百度 OCR 的 Secret Key（SK）
 | `cloud_ocr.timeout_s` | OCR 超时秒数 |
 | `llm.*` | 文本大模型（OpenAI 兼容 `/chat/completions`）：base_url、api_key、model、temperature、max_tokens、timeout_s、context_lines、max_batch、json_mode |
 | `vlm.*` | 识图用的视觉大模型，字段同上（无 max_batch），`context_lines` 控制喂多少旧译文 |
-| `overlay.*` | x/y（null 会放聊天框右侧）、width、height、**background_opacity**（背景透明度 0–1，默认 0.55）、**text_opacity**（文字透明度 0–1，默认 1.0）、**max_lines**（最多把最近多少条“消息条目”交给悬浮窗，默认 6；每条含译文+原文。实际显示条数还会被 height/font_size 限制，放不下就只显示最新几条）、font_size、click_through。旧 `opacity` 仅作 background 的 fallback |
-| `hotkeys.*` | 三个热键，语法如 `ctrl+alt+q` |
+| `overlay.*` | x/y（null 会放聊天框右侧）、width、height、**background_opacity**（背景透明度 0–1，默认 0.55）、**text_opacity**（文字透明度 0–1，默认 1.0）、**max_lines**（最多把最近多少条“消息条目”交给悬浮窗，默认 6；每条含译文+原文。实际显示条数还会被 height/font_size 限制，放不下就只显示最新几条）、font_size、click_through。旧 `opacity` 仅作 background 的 fallback。x/y 可用 `Ctrl+Alt+G` 拖拽修改并热重载 |
+| `hotkeys.*` | 四个热键（toggle_overlay / reset_session / move_overlay / quit），语法如 `ctrl+alt+q` |
 | `session.idle_reset_minutes` | 这么久没有新行就自动清空会话，默认 20 分钟 |
 
 `env:VAR` 写法会被解析成环境变量；空值/没设置就会报缺少 key。也可以把 key 直接写进 `config.json`（但别提交）。
@@ -140,10 +144,11 @@ capture thread                 worker thread                         Tk main thr
 
 ## 已测 / 没测
 
-- `python -X utf8 -m unittest discover -s tests`：69 个测试通过（含 MockTransport 的云端 OCR / LLM / VLM 端到端、悬浮窗预览示例数据结构、RGBA 背景/文字 alpha 独立性和预乘 BGRA 字节序、多行消息续行合并 / 系统消息不误拼、OCR 时间戳和中文噪声过滤、只有时间+名字的空行过滤与「空译文+note」的 skipped 状态、OCR 原始行和 LLM 原始返回的日志、聊天测试集的 schema / 筛选 / 随机间隔 / 发送循环 mock 测试，以及控制面板的日志队列 / 状态标签测试）。
+- `python -X utf8 -m unittest discover -s tests`：71 个测试通过（含 MockTransport 的云端 OCR / LLM / VLM 端到端、悬浮窗预览示例数据结构、RGBA 背景/文字 alpha 独立性和预乘 BGRA 字节序、多行消息续行合并 / 系统消息不误拼、OCR 时间戳和中文噪声过滤、只有时间+名字的空行过滤与「空译文+note」的 skipped 状态、OCR 原始行和 LLM 原始返回的日志、聊天测试集的 schema / 筛选 / 随机间隔 / 发送循环 mock 测试、控制面板的日志队列 / 状态标签测试，以及移动模式的边框/提示帧和默认热键测试）。
 - 冒烟：真实截屏 → 触发 → 假识别器 → 分层悬浮窗渲染/显隐 → 退出热键，整条 Application 循环跑通；`preview-overlay` 的实际桌面截图也核对过。
 - 已用真实百度 OCR + `deepseek-flash` 在韩服练习模式实测（4K、开了聊天时间戳）：自动识别到韩文行、过滤掉中文测试行，悬浮窗显示「中路MISS」「去大龙，没闪现」，悬浮窗和框选 ROI 都正常。启动时 Tk 隐窗口会短暂抢焦点，`_restore_foreground` 会把焦点还给原窗口（验证过游戏保持前台）。
-- 控制面板冒烟：用临时假配置（monkeypatch 了切游戏调用）验证了 启动→停止→再启动→停止、`Ctrl+Alt+Q` 只停服务保留面板、运行中关窗确认后停止退出；每次都确认悬浮窗已销毁、capture/worker/hotkeys 线程退出、第二次启动能正常注册热键。也验证了 `pythonw` 无黑框启动、Toplevel 框选（模拟鼠标拖拽）和无对局窗口时的警告路径。**还没有在真实对局里实际点过面板的「启动」**。
+- 控制面板冒烟：用临时假配置验证了 启动→停止→再启动→停止、`Ctrl+Alt+Q` 只停服务保留面板、运行中关窗确认后停止退出；每次都确认悬浮窗已销毁、capture/worker/hotkeys 线程退出、第二次启动能正常注册热键。也验证了 `pythonw` 无黑框启动、Toplevel 框选（模拟鼠标拖拽）和无对局窗口时的警告路径，以及真实对局（练习模式）前台时面板能正常启动/停止。
+- 移动悬浮窗实测（练习模式，游戏在前台）：`Ctrl+Alt+G` 进入移动模式 → 鼠标拖拽 +160,+90 → `overlay.x/y` 写回 config 并恢复点击穿透；Esc 取消（轮询）、改 config 的 x/y 热重载、复位位置都验证过。同时发现 LoL 占前台时 `RegisterHotKey` 收不到 `WM_HOTKEY`，已把 HotkeyManager 改成 25ms `GetAsyncKeyState` 轮询，游戏里也能用。
 - 没在排位/大量真实对局里长时间跑；`bright_threshold`、`band_height` 是基于这次 4K/25 号字 HUD 的截图，换分辨率或 HUD 缩放要重选 region 再调。
 
 ## 测试集与随机回放
@@ -198,7 +203,7 @@ loltrans/llm.py            OpenAI 兼容客户端、提示词、JSON 解析
 loltrans/pipeline.py       两套识别方案 + build_recognizer(cfg)
 loltrans/overlay.py        Win32 分层窗口（UpdateLayeredWindow、逐像素 alpha、点击穿透）
 loltrans/overlay_render.py Pillow RGBA 帧渲染（背景/文字独立透明度、预乘 BGRA）
-loltrans/hotkeys.py        Win32 RegisterHotKey 全局热键
+loltrans/hotkeys.py        GetAsyncKeyState 轮询全局热键（游戏前台也生效）
 loltrans/region_picker.py  拖拽框选 ROI（自动激活 LoL 对局窗口）
 loltrans/app.py            线程、队列、重试、热键绑定
 tests/                     unittest（全部离线 mock）

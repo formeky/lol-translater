@@ -44,19 +44,23 @@ Default hotkeys (change them in `hotkeys`):
 | --- | --- |
 | `Ctrl+Alt+H` | Show / hide the overlay |
 | `Ctrl+Alt+N` | Start a new session manually (clears this match's dedupe and context) |
+| `Ctrl+Alt+G` | Enter overlay drag-to-move mode (press again to cancel) |
 | `Ctrl+Alt+Q` | Quit (in the control panel: stop translation and keep the panel) |
+
+> Hotkeys are detected by polling `GetAsyncKeyState` every 25 ms (no keyboard hook); League swallows `RegisterHotKey`/`WM_HOTKEY` while it holds foreground focus, so polling also makes them work in-game.
 
 ### GUI control panel
 
 No CLI needed: double-click `start_gui.bat` in the repository root (starts with `pythonw`, no console window), or run `python run.py gui`.
 
-The panel shows the state (not started / starting / running / stopping), current mode, chat region and config path, with buttons **启动** (Start), **停止** (Stop), **框选聊天区域** (Pick region) and **打开 config.json** (Open config), plus a log pane (last 500 lines).
+The panel shows the state (not started / starting / running / stopping), current mode, chat region and config path, with buttons **启动** (Start), **停止** (Stop), **移动悬浮窗** (Move overlay), **复位悬浮窗** (Reset position), **框选聊天区域** (Pick region) and **打开 config.json** (Open config), plus a log pane (last 500 lines).
 
 - **启动**: validates the config, brings the game window back to the foreground, then starts the capture/worker threads and the overlay (if no game window is found it only warns and still starts). The overlay and the panel share one Tk root; every Start is a fresh session (dedupe + context cleared).
 - **停止** or `Ctrl+Alt+Q` stops the translation service and hotkeys but keeps the panel open so you can start again.
 - Closing the panel while the service runs first asks “停止并退出？” and then stops and exits.
 - **框选聊天区域** reuses the fullscreen picker as a Toplevel on the same Tk event loop and writes the selection back to `config.json` without leaving the panel.
-- `Ctrl+Alt+H` and `Ctrl+Alt+N` are unchanged; the CLI (`python run.py`) start/quit behavior is unchanged too.
+- **Move overlay** (`移动悬浮窗`): while running, press `Ctrl+Alt+G` or click the button to enter drag mode (click-through is temporarily disabled; the header changes to a drag hint and an accent border appears). Drag the overlay and release to write `overlay.x/y` back to `config.json` and restore click-through; press `Esc`, right-click, or `Ctrl+Alt+G` again before dragging to cancel and restore the original position. **Reset position** (`复位悬浮窗`) sets x/y to null (auto: right of the chat box) and moves immediately while running. Editing `overlay.x/y` in `config.json` hot-reloads too.
+- All other hotkeys and the CLI (`python run.py`) start/quit behavior are unchanged.
 
 Other debug commands:
 
@@ -92,8 +96,8 @@ Other debug commands:
 | `cloud_ocr.timeout_s` | OCR timeout in seconds |
 | `llm.*` | Text LLM (OpenAI-compatible `/chat/completions`): base_url, api_key, model, temperature, max_tokens, timeout_s, context_lines, max_batch, json_mode |
 | `vlm.*` | Vision LLM for direct image reading; same fields as `llm.*` (no max_batch). `context_lines` controls how many old translations are provided as context |
-| `overlay.*` | x/y (null = place right of the chat box), width, height, **background_opacity** (0–1, default 0.55), **text_opacity** (0–1, default 1.0), **max_lines** (how many recent “message entries” to hand to the overlay, default 6; each entry has translation + original. The actual number shown is also limited by height/font_size, and only the newest entries that fit are shown), font_size, click_through. The old `opacity` is accepted as a fallback for background_opacity |
-| `hotkeys.*` | Three hotkeys, syntax e.g. `ctrl+alt+q` |
+| `overlay.*` | x/y (null = place right of the chat box), width, height, **background_opacity** (0–1, default 0.55), **text_opacity** (0–1, default 1.0), **max_lines** (how many recent “message entries” to hand to the overlay, default 6; each entry has translation + original. The actual number shown is also limited by height/font_size, and only the newest entries that fit are shown), font_size, click_through. The old `opacity` is accepted as a fallback for background_opacity. x/y can be changed by dragging with `Ctrl+Alt+G` and hot-reloads |
+| `hotkeys.*` | Four hotkeys (toggle_overlay / reset_session / move_overlay / quit), syntax e.g. `ctrl+alt+q` |
 | `session.idle_reset_minutes` | Auto-clear the session after this many minutes without new lines; default 20 |
 
 `env:VAR` references are resolved from environment variables; an empty or unset variable is reported as a missing key. Keys can also be written directly into `config.json` (but don't commit it).
@@ -140,10 +144,11 @@ capture thread                 worker thread                         Tk main thr
 
 ## Tested / not tested
 
-- `python -X utf8 -m unittest discover -s tests`: 69 tests pass (including MockTransport end-to-end cloud OCR / LLM / VLM, overlay preview sample data, RGBA background/text alpha independence and premultiplied BGRA byte order, wrapped-message merging / no false merging of system messages, OCR timestamps and Chinese-noise filtering, header-only line filtering and the empty-translation-with-note `skipped` state, logging of raw OCR lines and LLM responses, chat dataset schema / filters / random gaps / send-loop mock tests, and the control panel's log-queue / state-label tests).
+- `python -X utf8 -m unittest discover -s tests`: 71 tests pass (including MockTransport end-to-end cloud OCR / LLM / VLM, overlay preview sample data, RGBA background/text alpha independence and premultiplied BGRA byte order, wrapped-message merging / no false merging of system messages, OCR timestamps and Chinese-noise filtering, header-only line filtering and the empty-translation-with-note `skipped` state, logging of raw OCR lines and LLM responses, chat dataset schema / filters / random gaps / send-loop mock tests, the control panel's log-queue / state-label tests, and the move-mode frame/hint and default-hotkey tests).
 - Smoke test: real screen capture → trigger → fake recognizer → layered overlay render/show/hide → quit hotkey ran through the whole Application loop; the actual desktop screenshot of `preview-overlay` was also checked.
 - Real Baidu OCR + `deepseek-flash` were tested in a Korean-server practice game (4K, with chat timestamps enabled): Korean lines were recognized, Chinese test lines were filtered, and the overlay showed “中路MISS” and “去大龙，没闪现”; both the overlay and picked ROI worked. Starting the app makes Tk's hidden root briefly steal focus; `_restore_foreground` gives focus back to the previous window (verified the game stayed in front).
-- Control panel smoke test (temporary dummy config, game-switch call monkeypatched): Start → Stop → Start → Stop, `Ctrl+Alt+Q` stopping the service while keeping the panel, and closing after confirming while running. Each stop confirmed the overlay window was destroyed, capture/worker/hotkeys threads exited, and a second start could register hotkeys again. Also checked `pythonw` launch without a console, the Toplevel picker with a simulated drag, and the no-game warning path. **Not yet clicked Start in a real match.**
+- Control panel smoke test (temporary dummy config): Start → Stop → Start → Stop, `Ctrl+Alt+Q` stopping the service while keeping the panel, and closing after confirming while running. Each stop confirmed the overlay window was destroyed, capture/worker/hotkeys threads exited, and a second start could start again. Also checked `pythonw` launch without a console, the Toplevel picker with a simulated drag, the no-game warning path, and starting/stopping while a real game (practice tool) held the foreground.
+- Overlay move-mode test (practice game in the foreground): `Ctrl+Alt+G` entered move mode → a mouse drag of +160,+90 px wrote `overlay.x/y` to config and restored click-through; Esc cancel (polling), live x/y reload from config, and Reset position were also verified. Also found that `RegisterHotKey`/`WM_HOTKEY` gets no events while LoL holds foreground focus, so HotkeyManager now polls `GetAsyncKeyState` every 25 ms and hotkeys work in-game too.
 - Not run for long stretches in ranked or many real matches; `bright_threshold` and `band_height` are based on this 4K / 25 px HUD screenshot. Re-pick the region and tune them if resolution or HUD scale changes.
 
 ## Test set and random replay
@@ -198,7 +203,7 @@ loltrans/llm.py            OpenAI-compatible client, prompts, JSON parsing
 loltrans/pipeline.py       the two recognition pipelines + build_recognizer(cfg)
 loltrans/overlay.py        Win32 layered window (UpdateLayeredWindow, per-pixel alpha, click-through)
 loltrans/overlay_render.py Pillow RGBA frame rendering (independent background/text opacity, premultiplied BGRA)
-loltrans/hotkeys.py        Win32 RegisterHotKey global hotkeys
+loltrans/hotkeys.py        GetAsyncKeyState-polled global hotkeys (work in-game too)
 loltrans/region_picker.py  drag-to-select ROI (auto-activates the LoL game window)
 loltrans/app.py            threads, queues, retries, hotkey wiring
 tests/                     unittest (all offline mocks)
